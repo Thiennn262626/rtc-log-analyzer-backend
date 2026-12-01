@@ -1,0 +1,17 @@
+# Binaries & build artifacts
+/server
+/api
+/runner
+*.exe
+*.out
+*.test
+
+# Environment, OS & IDE
+.env
+.DS_Store
+.idea/
+
+# Runtime logs & large sample log files (stored in MinIO)
+/log/
+/log-data/
+*.log

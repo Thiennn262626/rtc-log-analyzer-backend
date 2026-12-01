@@ -1,0 +1,70 @@
+package s3
+
+import (
+	"context"
+	"fmt"
+	"io"
+
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+)
+
+type Config struct {
+	S3Endpoint  string
+	S3AccessKey string
+	S3SecretKey string
+	S3UseSSL    bool
+}
+
+type s3Service struct {
+	client *minio.Client
+}
+
+func NewS3Service(cfg Config) (S3Service, error) {
+
+	client, err := minio.New(cfg.S3Endpoint, &minio.Options{
+		Secure: cfg.S3UseSSL,
+		Creds:  credentials.NewStaticV4(cfg.S3AccessKey, cfg.S3SecretKey, ""),
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to create minio client: %w", err)
+	}
+
+	return &s3Service{client: client}, nil
+}
+
+func (s *s3Service) GetObjectStream(ctx context.Context, bucket string, objectName string) (io.ReadCloser, error) {
+	obj, err := s.client.GetObject(ctx, bucket, objectName, minio.GetObjectOptions{})
+
+	if err != nil {
+		return nil, fmt.Errorf("failed to get object %s: %w", objectName, err)
+	}
+
+	if _, err := obj.Stat(); err != nil {
+		return nil, fmt.Errorf("failed to stat object %s: %w", objectName, err)
+	}
+
+	return obj, nil
+}
+
+func (s *s3Service) CheckBucketExists(ctx context.Context, bucket string) (bool, error) {
+	if isExists, err := s.client.BucketExists(ctx, bucket); err != nil {
+		return false, fmt.Errorf("failed to check if bucket exists: %w", err)
+	} else if !isExists {
+		return false, nil
+	}
+
+	return true, nil
+}
+
+func (s *s3Service) MakeBucket(ctx context.Context, bucket string) error {
+
+	err := s.client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{})
+
+	if err != nil {
+		return fmt.Errorf("failed to make bucket %s: %w", bucket, err)
+	}
+
+	return nil
+}

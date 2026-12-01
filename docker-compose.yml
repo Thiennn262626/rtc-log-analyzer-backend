@@ -1,0 +1,110 @@
+services:
+  minio:
+    image: alpine/minio:latest-release
+    container_name: rtc-minio
+    restart: unless-stopped
+    user: "0:0"
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-adminminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-adminminio}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 3s
+      retries: 5
+
+  mongodb:
+    image: mongo:8
+    container_name: rtc-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: rtc-clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+      - "9002:9000"
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-rtc_analytics}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USERNAME:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse123}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+#  api:
+#    build:
+#      context: .
+#      dockerfile: Dockerfile
+#    container_name: rtc-api
+#    restart: unless-stopped
+#    depends_on:
+#      minio:
+#        condition: service_healthy
+#      mongodb:
+#        condition: service_healthy
+#      clickhouse:
+#        condition: service_healthy
+#    ports:
+#      - "8080:8080"
+#    environment:
+#      APP_ENV: production
+#      APP_PORT: 8080
+#      S3_ENDPOINT: minio:9000
+#      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+#      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+#      S3_USE_SSL: "false"
+#      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-rtc-logs}
+#      MONGO_URI: mongodb://mongodb:27017
+#      MONGO_DATABASE: ${MONGO_DATABASE:-rtc_analyzer}
+#      CLICKHOUSE_ADDR: clickhouse:9000
+#      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-rtc_analytics}
+#      CLICKHOUSE_USERNAME: ${CLICKHOUSE_USERNAME:-default}
+#      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-clickhouse123}
+#      JWT_SECRET: ${JWT_SECRET:-change-this-secret-in-production}
+#      WORKER_CONCURRENCY: 5
+#
+#  runner:
+#    build:
+#      context: .
+#      dockerfile: Dockerfile
+#    profiles: ["tools"]
+#    entrypoint: ["/app/runner"]
+#    depends_on:
+#      minio:
+#        condition: service_healthy
+#    environment:
+#      S3_ENDPOINT: minio:9000
+#      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+#      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+#      S3_USE_SSL: "false"
+#      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-rtc-logs}
+#    volumes:
+#      - ./a.log:/app/a.log:ro
+#      - ./example.log:/app/example.log:ro
+
+volumes:
+  minio_data:
+  mongo_data:
+  clickhouse_data:
