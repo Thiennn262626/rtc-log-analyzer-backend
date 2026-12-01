@@ -7,22 +7,33 @@ import (
 	"syscall"
 	"webrtc-log-analyzer/internal/app"
 	"webrtc-log-analyzer/internal/config"
+	"webrtc-log-analyzer/internal/utils"
 	"webrtc-log-analyzer/pkg/logger"
 
+	"github.com/rs/zerolog"
 	"golang.org/x/sync/errgroup"
 )
 
 func main() {
-	// Initialize configuration
+	// Initialize configuration and logger
 	cfg := config.LoadConfig()
+	logger.InitLogger(logger.LoggerConfig{
+		Level:      zerolog.InfoLevel,
+		Filename:   "app.log",
+		MaxSize:    10,
+		MaxBackups: 5,
+		MaxAge:     7,
+		Compress:   true,
+		IsDev:      utils.GetEnv("APP_ENV", "development"),
+	})
 
 	// Initialize application
 	application, err := app.NewApp(&cfg)
 	if err != nil {
-		logger.Log.Fatal().Err(err).Msg("Failed to initialize application")
+		logger.Log.Fatal().Err(err).Msg("❌ Failed to initialize application")
 	}
 
-	// context quản lý lifecycle
+	// Context quản lý lifecycle
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -30,14 +41,13 @@ func main() {
 
 	// HTTP server
 	g.Go(func() error {
-		if err := application.Run(ctx); err != nil {
-			logger.Log.Fatal().Err(err).Msg("Application run failed")
-		}
-		return nil
+		return application.Run(ctx)
 	})
 
-	// wait
+	// Wait for shutdown or error
 	if err := g.Wait(); err != nil {
-		logger.Log.Warn().Err(err).Msg("⚠️ failed to stop application")
+		logger.Log.Fatal().Err(err).Msg("❌ Application exited with error")
 	}
+
+	logger.Log.Info().Msg("👋 Application stopped gracefully")
 }

@@ -17,7 +17,16 @@ type contextKey string
 
 const TraceIdKey contextKey = "trace_id"
 
-var Log *zerolog.Logger
+var Log = initDefaultLogger()
+
+func initDefaultLogger() *zerolog.Logger {
+	l := zerolog.New(zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: time.RFC3339}).
+		With().
+		Timestamp().
+		Str("app", "webrtc-log-analyzer").
+		Logger()
+	return &l
+}
 
 type LoggerConfig struct {
 	Level      zerolog.Level
@@ -57,7 +66,7 @@ func NewLogger(config LoggerConfig) *zerolog.Logger {
 		}
 	}
 
-	logger := zerolog.New(writer).With().Timestamp().Str("app", "defects-rate-monitor").Logger()
+	logger := zerolog.New(writer).With().Timestamp().Str("app", "webrtc-log-analyzer").Logger()
 
 	return &logger
 }

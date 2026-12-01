@@ -16,6 +16,9 @@ func NewUserHandler(userService servicev1.UserService) UserHandler {
 	}
 }
 
-func (h UserHandler) GetUserInfo(ctx *fiber.Ctx) error {
-	return nil
+func (h UserHandler) GetUserInfo(ctx fiber.Ctx) error {
+	return ctx.JSON(fiber.Map{
+		"status":  "ok",
+		"message": "user info",
+	})
 }
