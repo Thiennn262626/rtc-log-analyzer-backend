@@ -6,7 +6,20 @@ import (
 	"webrtc-log-analyzer/internal/core/model"
 )
 
-func buildMetricsFromDelta(pcid string, m MinuteData, ts int64) model.MinuteMetric {
+// Scorer evaluates aggregated 1-minute WebRTC delta metrics into a scored MinuteMetric and MOS.
+type Scorer interface {
+	ScoreMinute(pcid string, data MinuteData, bucketTimestampMs int64) model.MinuteMetric
+	CalculateMOS(rttMs, jitterMs, packetLossPct float64) float64
+}
+
+type defaultScorer struct{}
+
+// NewScorer returns the default WebRTC audio quality scorer.
+func NewScorer() Scorer {
+	return &defaultScorer{}
+}
+
+func (s *defaultScorer) ScoreMinute(pcid string, m MinuteData, ts int64) model.MinuteMetric {
 	packetLossRate := safeDiv(float64(m.packetsLost), float64(m.packetsReceived+m.packetsLost)) * 100.0
 	rttAvg := safeDiv(m.sumRTTMs, float64(m.rttSamples))
 	jitterAvgMs := safeDiv(m.sumJitter, float64(m.jitterSamples)) * 1000
@@ -34,8 +47,8 @@ func buildMetricsFromDelta(pcid string, m MinuteData, ts int64) model.MinuteMetr
 	activityScore := scoreAudioActivity(audioLevelAvg, m.totalAudioEnergy, m.packetsReceived, m.packetsSent)
 
 	avg := (lossScore + rttScore + jitterScore + jbScore + concealScore + bitrateScore + activityScore) / 7.0
+	mos := s.CalculateMOS(rttAvg, jitterAvgMs, packetLossRate)
 
-	mos := CalculateMOS(rttAvg, jitterAvgMs, packetLossRate)
 	return model.MinuteMetric{
 		PCID:       pcid,
 		MinuteTime: time.UnixMilli(ts),
@@ -72,6 +85,12 @@ func buildMetricsFromDelta(pcid string, m MinuteData, ts int64) model.MinuteMetr
 		MOS: mos,
 	}
 }
+
+func (s *defaultScorer) CalculateMOS(rttMs, jitterMs, packetLossPct float64) float64 {
+	return CalculateMOS(rttMs, jitterMs, packetLossPct)
+}
+
+// CalculateMOS computes Mean Opinion Score (1.0 - 4.5) using the ITU-T G.107 E-model approximation.
 func CalculateMOS(rttMs, jitterMs, packetLossPct float64) float64 {
 	// One-way effective latency: half RTT + jitter buffer overhead + codec/packetization baseline (10ms)
 	effectiveDelay := (rttMs / 2.0) + (jitterMs * 2.0) + 10.0
@@ -105,7 +124,7 @@ func scoreRTT(rttMs float64) float64 {
 	return linearScore(rttMs, 200, 300)
 }
 
-// scoreJitter10ms - 30ms
+// scoreJitter 10ms - 30ms
 func scoreJitter(jitterMs float64) float64 {
 	return linearScore(jitterMs, 10.0, 30.0)
 }

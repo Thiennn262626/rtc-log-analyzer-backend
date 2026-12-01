@@ -15,17 +15,29 @@ const (
 )
 
 // Pipeline orchestrates streaming WebRTC stats parsing, minute aggregation, and summary generation.
-type Pipeline struct {
-	parser *StreamParser
+type Pipeline interface {
+	AnalyzeS3Object(ctx context.Context, s3Client s3.S3Service, bucket, objectKey, groupBy string) (*model.AnalyzeResult, error)
+	AnalyzeReader(ctx context.Context, r io.Reader, source, groupBy string) (*model.AnalyzeResult, error)
 }
 
-func NewPipeline() *Pipeline {
-	return &Pipeline{
-		parser: NewStreamParser(),
+type analysisPipeline struct {
+	parser StreamParser
+}
+
+// NewPipeline creates a Pipeline using the default StreamParser.
+func NewPipeline() Pipeline {
+	return NewPipelineWithParser(NewStreamParser())
+}
+
+// NewPipelineWithParser creates a Pipeline with a custom StreamParser implementation.
+func NewPipelineWithParser(parser StreamParser) Pipeline {
+	if parser == nil {
+		parser = NewStreamParser()
 	}
+	return &analysisPipeline{parser: parser}
 }
 
-func (p *Pipeline) AnalyzeS3Object(
+func (p *analysisPipeline) AnalyzeS3Object(
 	ctx context.Context,
 	s3Client s3.S3Service,
 	bucket string,
@@ -60,7 +72,7 @@ func (p *Pipeline) AnalyzeS3Object(
 	return p.AnalyzeReader(ctx, reader, source, groupBy)
 }
 
-func (p *Pipeline) AnalyzeReader(
+func (p *analysisPipeline) AnalyzeReader(
 	ctx context.Context,
 	r io.Reader,
 	source string,

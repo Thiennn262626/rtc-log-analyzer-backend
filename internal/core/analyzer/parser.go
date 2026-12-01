@@ -12,18 +12,34 @@ import (
 
 const maxPendingSnapshotBytes = 4 * 1024 * 1024
 
-type StreamParser struct{}
-
-func NewStreamParser() *StreamParser {
-	return &StreamParser{}
+// StreamParser streams raw WebRTC log snapshots from an io.Reader and extracts audio metrics.
+type StreamParser interface {
+	ParseIntoAggregator(ctx context.Context, r io.Reader) (Aggregator, error)
+	ParseStream(ctx context.Context, r io.Reader) ([]model.MinuteMetric, error)
 }
 
-// ParseIntoAggregator streams WebRTC stats snapshots from r into a MinuteAggregator.
-func (p *StreamParser) ParseIntoAggregator(ctx context.Context, r io.Reader) (*MinuteAggregator, error) {
+type streamParser struct {
+	newAggregator func() Aggregator
+}
+
+// NewStreamParser returns a StreamParser backed by the default MinuteAggregator.
+func NewStreamParser() StreamParser {
+	return NewStreamParserWithAggregator(NewMinuteAggregator)
+}
+
+// NewStreamParserWithAggregator returns a StreamParser using a custom Aggregator factory.
+func NewStreamParserWithAggregator(factory func() Aggregator) StreamParser {
+	if factory == nil {
+		factory = NewMinuteAggregator
+	}
+	return &streamParser{newAggregator: factory}
+}
+
+func (p *streamParser) ParseIntoAggregator(ctx context.Context, r io.Reader) (Aggregator, error) {
 	reader := bufio.NewReaderSize(r, 256*1024) // 256KB read buffer
 	lineNum := 0
 
-	agg := NewMinuteAggregator()
+	agg := p.newAggregator()
 	var pending bytes.Buffer
 	pendingStartLine := 0
 
@@ -32,7 +48,7 @@ func (p *StreamParser) ParseIntoAggregator(ctx context.Context, r io.Reader) (*M
 			return
 		}
 		report := p.extractAudioReport(raw)
-		agg.AddSReport(report)
+		agg.AddReport(report)
 	}
 
 	for {
@@ -71,8 +87,7 @@ func (p *StreamParser) ParseIntoAggregator(ctx context.Context, r io.Reader) (*M
 	return agg, nil
 }
 
-// ParseStream reads WebRTC stats snapshots from r, aggregates them per minute, and returns scored minute metrics.
-func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.MinuteMetric, error) {
+func (p *streamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.MinuteMetric, error) {
 	agg, err := p.ParseIntoAggregator(ctx, r)
 	if err != nil {
 		return nil, err
@@ -80,7 +95,7 @@ func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.Mi
 	return agg.BuildMinuteMetrics(), nil
 }
 
-func (p *StreamParser) handleStreamLine(
+func (p *streamParser) handleStreamLine(
 	line []byte,
 	lineNum int,
 	pending *bytes.Buffer,
@@ -136,7 +151,7 @@ func isTopLevelRecordStart(line []byte) bool {
 		bytes.HasPrefix(line, []byte(`{"ts"`))
 }
 
-func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.SnapshotReport {
+func (p *streamParser) extractAudioReport(raw model.RawLineSnapshot) model.SnapshotReport {
 	report := model.SnapshotReport{
 		PCID:      raw.PCID,
 		Timestamp: raw.TS,
@@ -150,13 +165,10 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 	var totalAudioLevel float64
 	var inboundCount int
 
-	// extract gia tri audio gui nhan va media-source
 	for _, entry := range raw.Stats {
 		if entry.Type != model.TypeInboundRtp && entry.Type != model.TypeOutboundRtp && entry.Type != model.TypeMediaSource {
 			continue
 		}
-
-		//skip neu khong phai chi so audio
 		if entry.Kind != model.KindAudio && entry.MediaType != model.KindAudio {
 			continue
 		}
@@ -171,8 +183,6 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 		switch entry.Type {
 		case model.TypeInboundRtp:
 			report.InboundStreams = append(report.InboundStreams, stream)
-
-			//tong cac gia tri tich luy
 			report.TotalPacketsReceived += entry.PacketsReceived
 			report.TotalPacketsLost += entry.PacketsLost
 			report.TotalBytesReceived += entry.BytesReceived
@@ -181,11 +191,9 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 			totalJitterBufferDelay += entry.JitterBufferDelay
 			totalJitterBufferEmittedCount += entry.JitterBufferEmittedCount
 			totalAudioLevel += entry.AudioLevel
-
 			inboundCount++
 		case model.TypeOutboundRtp:
 			report.OutboundStreams = append(report.OutboundStreams, stream)
-
 			report.TotalPacketsSent += entry.PacketsSent
 			report.TotalBytesSent += entry.BytesSent
 		case model.TypeMediaSource:
@@ -251,7 +259,7 @@ func extractRTT(stats []model.RawStats) float64 {
 			continue
 		}
 
-		if entry.Type == "remote-inbound-rtp" && (entry.Kind == model.KindAudio || entry.MediaType == model.KindAudio) {
+		if entry.Type == model.TypeRemoteInbound && (entry.Kind == model.KindAudio || entry.MediaType == model.KindAudio) {
 			var rttMs float64
 			if entry.RoundTripTime > 0 {
 				rttMs = entry.RoundTripTime * 1000

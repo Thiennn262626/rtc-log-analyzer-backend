@@ -20,7 +20,7 @@ type AnalyzerService interface {
 type analyzerService struct {
 	s3Client      s3.S3Service
 	defaultBucket string
-	pipeline      *analyzer.Pipeline
+	pipeline      analyzer.Pipeline
 }
 
 func NewAnalyzerService(s3Client s3.S3Service, defaultBucket string) AnalyzerService {

@@ -1,10 +1,11 @@
 package model
 
-// media-source/inbound-rtp/outbound-rtp/candidate-pair/transport
+// WebRTC stats entry types (media-source / inbound-rtp / outbound-rtp / remote-inbound-rtp / candidate-pair / transport).
 const (
 	TypeCandidatePair string = "candidate-pair"
-	TypeInboundRtp    string = "inbound-rtp"  //chieu nhan ve
-	TypeOutboundRtp   string = "outbound-rtp" //chieu gui di
+	TypeInboundRtp    string = "inbound-rtp"  // chieu nhan ve
+	TypeOutboundRtp   string = "outbound-rtp" // chieu gui di
+	TypeRemoteInbound string = "remote-inbound-rtp"
 	TypeMediaSource   string = "media-source"
 	TypeTransport     string = "transport"
 )
