@@ -1,17 +1,17 @@
-package v1
+package routes_v1
 
 import (
-	handlerv1 "webrtc-log-analyzer/internal/handler"
+	"webrtc-log-analyzer/internal/handler"
 	"webrtc-log-analyzer/internal/middleware"
 
 	"github.com/gofiber/fiber/v3"
 )
 
 type UserRoutes struct {
-	handler *handlerv1.UserHandler
+	handler *handler.UserHandler
 }
 
-func NewUserRoutes(handler handlerv1.UserHandler) *UserRoutes {
+func NewUserRoutes(handler handler.UserHandler) *UserRoutes {
 	return &UserRoutes{
 		handler: &handler,
 	}

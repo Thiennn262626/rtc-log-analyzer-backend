@@ -9,7 +9,7 @@ type userRepo struct {
 	coll *mongo.Collection
 }
 
-func NewUserRepo(db *mongo.Database) UserRepo {
+func NewMongoUserRepository(db *mongo.Database) UserRepo {
 	userColl := db.Collection("user")
 	return &userRepo{
 		coll: userColl,

@@ -10,8 +10,8 @@ type UserHandler struct {
 	userService servicev1.UserService
 }
 
-func NewUserHandler(userService servicev1.UserService) *UserHandler {
-	return &UserHandler{
+func NewUserHandler(userService servicev1.UserService) UserHandler {
+	return UserHandler{
 		userService: userService,
 	}
 }

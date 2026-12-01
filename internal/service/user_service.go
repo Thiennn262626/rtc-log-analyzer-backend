@@ -9,6 +9,8 @@ type userService struct {
 	userRepo repo.UserRepo
 }
 
-func NewUserService() UserService {
-	return &userService{}
+func NewUserService(userRepo repo.UserRepo) UserService {
+	return &userService{
+		userRepo: userRepo,
+	}
 }

@@ -7,7 +7,7 @@ import (
 )
 
 type Route interface {
-	Register(r *fiber.Router)
+	Register(r fiber.Router)
 }
 
 func RegisterRoutes(app *fiber.App, routes ...Route) {
@@ -17,6 +17,6 @@ func RegisterRoutes(app *fiber.App, routes ...Route) {
 	v1 := app.Group("/api/v1")
 
 	for _, route := range routes {
-		route.Register(&v1)
+		route.Register(v1)
 	}
 }
