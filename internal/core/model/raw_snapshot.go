@@ -19,18 +19,22 @@ type RawStats struct {
 	State     string `json:"state"`     // open/succeeded/in-progress
 
 	// tinh delta
-	PacketsSent     int64 `json:"packetsSent"`     // tong goi RTP da gui di 		| outbound-rtp
-	PacketsReceived int64 `json:"packetsReceived"` // tong goi RTP da nhan duoc 	| inbound-rtp
-	PacketsLost     int64 `json:"packetsLost"`     // tong goi RTP mat 				| inbound-rtp: ky vong nhan nhung khong toi
+	PacketsSent      int64   `json:"packetsSent"`      // tong goi RTP da gui di 		| outbound-rtp
+	PacketsReceived  int64   `json:"packetsReceived"`  // tong goi RTP da nhan duoc 	| inbound-rtp
+	PacketsLost      int64   `json:"packetsLost"`      // tong goi RTP mat 				| inbound-rtp / remote-inbound-rtp
+	PacketsDiscarded int64   `json:"packetsDiscarded"` // goi bi bo do den tre qua jitter buffer | inbound-rtp
+	FractionLost     float64 `json:"fractionLost"`     // ti le mat goi (0.0 - 1.0) | remote-inbound-rtp
 
 	// tong so byte RTP da gui/nhan -> phai tinh delta de tinh bitrate
 	BytesSent     int64 `json:"bytesSent"`
 	BytesReceived int64 `json:"bytesReceived"`
 
 	//chong bien thien do tre
-	Jitter                   float64 `json:"jitter"`                   // do bien thien khoan cach giua cac goi RTP, gia tri tuc thoi khong can tinh delta
-	JitterBufferDelay        float64 `json:"jitterBufferDelay"`        // tong thoi gian tich luy cua cac goi am thanh nam cho trong jitter buffer
-	JitterBufferEmittedCount int64   `json:"jitterBufferEmittedCount"` // tong so mau am thanh
+	Jitter                         float64 `json:"jitter"`                         // do bien thien khoan cach giua cac goi RTP (giay)
+	JitterBufferDelay              float64 `json:"jitterBufferDelay"`              // tong thoi gian tich luy cua cac goi am thanh nam cho trong jitter buffer
+	JitterBufferEmittedCount       int64   `json:"jitterBufferEmittedCount"`       // tong so mau am thanh
+	InsertedSamplesForDeceleration int64   `json:"insertedSamplesForDeceleration"` // so mau chen them de lam cham audio | inbound-rtp
+	RemovedSamplesForAcceleration  int64   `json:"removedSamplesForAcceleration"`  // so mau bi cat bo de tua nhanh audio | inbound-rtp
 
 	// bu dap mat/tre goi
 	ConcealedSamples       int64 `json:"concealedSamples"`       // tong so am tham duoc tao ra de bu | inbound-rtp

@@ -148,3 +148,95 @@ func TestPipelineGroupByPCIDAndRoom(t *testing.T) {
 			roomRes.Timeline[0].PacketsReceived, roomRes.Timeline[0].PacketsSent)
 	}
 }
+
+func TestSnapshotTailMetricsAndDegradedSeconds(t *testing.T) {
+	// 4 snapshots in the same minute (every 10s): 3 healthy, 1 severe spike (RTT 600ms, Jitter 40ms, 20% burst loss).
+	input := strings.Join([]string{
+		`{"pcId":"pc-spike","ts":1794276900000,"stats":[` +
+			`{"id":"CP","type":"candidate-pair","state":"succeeded","nominated":true,"currentRoundTripTime":0.03},` +
+			`{"id":"IN","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":500,"packetsLost":0,"bytesReceived":20000,"jitter":0.002}` +
+			`]}`,
+		`{"pcId":"pc-spike","ts":1794276910000,"stats":[` +
+			`{"id":"CP","type":"candidate-pair","state":"succeeded","nominated":true,"currentRoundTripTime":0.03},` +
+			`{"id":"IN","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":1000,"packetsLost":0,"bytesReceived":40000,"jitter":0.002}` +
+			`]}`,
+		`{"pcId":"pc-spike","ts":1794276920000,"stats":[` +
+			`{"id":"CP","type":"candidate-pair","state":"succeeded","nominated":true,"currentRoundTripTime":0.60},` +
+			`{"id":"IN","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":1400,"packetsLost":100,"bytesReceived":56000,"jitter":0.040}` +
+			`]}`,
+		`{"pcId":"pc-spike","ts":1794276930000,"stats":[` +
+			`{"id":"CP","type":"candidate-pair","state":"succeeded","nominated":true,"currentRoundTripTime":0.03},` +
+			`{"id":"IN","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":1900,"packetsLost":100,"bytesReceived":76000,"jitter":0.002}` +
+			`]}`,
+	}, "\n")
+
+	metrics, err := NewStreamParser().ParseStream(context.Background(), strings.NewReader(input))
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+	if len(metrics) != 1 {
+		t.Fatalf("expected 1 minute, got %d", len(metrics))
+	}
+
+	m := metrics[0]
+	if math.Abs(m.MaxRTTMs-600.0) > 1e-6 {
+		t.Fatalf("expected MaxRTTMs 600.0, got %.2f", m.MaxRTTMs)
+	}
+	if m.P95RTTMs <= m.RTTms {
+		t.Fatalf("expected P95RTTMs (%.2f) > average RTTms (%.2f)", m.P95RTTMs, m.RTTms)
+	}
+	if m.RTTStdDevMs <= 0 || m.JitterStdDevMs <= 0 || m.PacketLossStdDev <= 0 {
+		t.Fatalf("expected positive StdDevs, got rtt=%.2f jitter=%.2f loss=%.2f", m.RTTStdDevMs, m.JitterStdDevMs, m.PacketLossStdDev)
+	}
+	if math.Abs(m.MaxJitterMs-40.0) > 1e-6 {
+		t.Fatalf("expected MaxJitterMs 40.0, got %.2f", m.MaxJitterMs)
+	}
+	if math.Abs(m.MaxPacketLossRate-20.0) > 1e-6 {
+		t.Fatalf("expected MaxPacketLossRate 20.0%%, got %.2f%%", m.MaxPacketLossRate)
+	}
+	if m.MinMOS >= m.MOS {
+		t.Fatalf("expected MinMOS (%.2f) < minute MOS (%.2f)", m.MinMOS, m.MOS)
+	}
+	if math.Abs(m.DegradedSeconds-10.0) > 1e-6 {
+		t.Fatalf("expected DegradedSeconds 10.0s, got %.2f", m.DegradedSeconds)
+	}
+}
+
+func TestRemoteInboundAndBufferSampleFields(t *testing.T) {
+	input := strings.Join([]string{
+		`{"pcId":"pc-1","ts":1794276900000,"stats":[` +
+			`{"id":"IN","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":100,"packetsLost":0,"packetsDiscarded":2,"insertedSamplesForDeceleration":120,"removedSamplesForAcceleration":60,"bytesReceived":4000,"jitter":0.002},` +
+			`{"id":"OUT","type":"outbound-rtp","kind":"audio","ssrc":2,"packetsSent":100,"bytesSent":4000},` +
+			`{"id":"RI","type":"remote-inbound-rtp","kind":"audio","ssrc":2,"jitter":0.015,"fractionLost":0.05,"packetsLost":5,"roundTripTime":0.04}` +
+			`]}`,
+		`{"pcId":"pc-1","ts":1794276910000,"stats":[` +
+			`{"id":"IN","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":200,"packetsLost":0,"packetsDiscarded":5,"insertedSamplesForDeceleration":300,"removedSamplesForAcceleration":110,"bytesReceived":8000,"jitter":0.002},` +
+			`{"id":"OUT","type":"outbound-rtp","kind":"audio","ssrc":2,"packetsSent":200,"bytesSent":8000},` +
+			`{"id":"RI","type":"remote-inbound-rtp","kind":"audio","ssrc":2,"jitter":0.025,"fractionLost":0.15,"packetsLost":12,"roundTripTime":0.04}` +
+			`]}`,
+	}, "\n")
+
+	res, err := NewPipeline().AnalyzeReader(context.Background(), strings.NewReader(input), "test.log", GroupByTopPCID)
+	if err != nil {
+		t.Fatalf("AnalyzeReader failed: %v", err)
+	}
+	m := res.Timeline[0]
+	if m.PacketsDiscarded != 5 {
+		t.Fatalf("expected PacketsDiscarded 5, got %d", m.PacketsDiscarded)
+	}
+	if m.InsertedSamplesForDeceleration != 300 || m.RemovedSamplesForAcceleration != 110 {
+		t.Fatalf("unexpected buffer stretch samples: decel=%d accel=%d", m.InsertedSamplesForDeceleration, m.RemovedSamplesForAcceleration)
+	}
+	if m.RemotePacketsLost != 12 {
+		t.Fatalf("expected RemotePacketsLost 12, got %d", m.RemotePacketsLost)
+	}
+	if math.Abs(m.RemoteJitterMs-20.0) > 1e-6 {
+		t.Fatalf("expected RemoteJitterMs 20.0ms, got %.2f", m.RemoteJitterMs)
+	}
+	if math.Abs(m.RemoteFractionLostPct-10.0) > 1e-6 {
+		t.Fatalf("expected RemoteFractionLostPct 10.0%%, got %.2f", m.RemoteFractionLostPct)
+	}
+	if res.Summary.TotalPacketsDiscarded != 5 || res.Summary.TotalRemotePacketsLost != 12 {
+		t.Fatalf("unexpected summary totals: %+v", res.Summary)
+	}
+}

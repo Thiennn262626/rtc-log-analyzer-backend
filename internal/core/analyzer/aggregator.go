@@ -9,6 +9,13 @@ import (
 // 48kHz Opus clock rate.
 const opusSampleRate = 48000
 
+const (
+	degradedRTTThresholdMs      = 250.0
+	degradedJitterThresholdMs   = 30.0
+	degradedLossThresholdPct    = 2.0
+	degradedMOSThreshold        = 3.5
+)
+
 // Aggregator groups SnapshotReports into 1-minute buckets, computes stream deltas, and produces timelines/summaries.
 type Aggregator interface {
 	AddReport(report model.SnapshotReport)
@@ -45,36 +52,60 @@ type MinuteData struct {
 	outboundActiveSeconds float64
 
 	// Delta counters
-	packetsSent              int64
-	packetsReceived          int64
-	packetsLost              int64
-	bytesSent                int64
-	bytesReceived            int64
-	jitterBufferDelay        float64
-	jitterBufferEmittedCount int64
-	concealedSamples         int64
-	silentConcealedSamples   int64
-	concealmentEvents        int64
-	totalSamplesReceived     int64
-	totalAudioEnergy         float64
+	packetsSent                    int64
+	packetsReceived                int64
+	packetsLost                    int64
+	packetsDiscarded               int64
+	remotePacketsLost              int64
+	bytesSent                      int64
+	bytesReceived                  int64
+	jitterBufferDelay              float64
+	jitterBufferEmittedCount       int64
+	insertedSamplesForDeceleration int64
+	removedSamplesForAcceleration  int64
+	concealedSamples               int64
+	silentConcealedSamples         int64
+	concealmentEvents              int64
+	totalSamplesReceived           int64
+	totalAudioEnergy               float64
 
 	// Gauges for averaging within the minute
-	sumJitter            float64
-	jitterSamples        int
-	sumAudioLevel        float64
-	audioLvlSamples      int
-	mediaSumAudioLevel   float64
-	mediaAudioLvlSamples int
-	sumRTTMs             float64
-	rttSamples           int
-	maxRTTMs             float64
+	sumJitter             float64
+	jitterSamples         int
+	sumRemoteJitter       float64
+	remoteJitterSamples   int
+	sumRemoteFractionLost float64
+	remoteFractionSamples int
+	sumAudioLevel         float64
+	audioLvlSamples       int
+	mediaSumAudioLevel    float64
+	mediaAudioLvlSamples  int
+	sumRTTMs              float64
+	rttSamples            int
+	maxRTTMs              float64
+
+	// Per-snapshot samples for tail / distribution & degradation metrics
+	rtts             []float64
+	jitters          []float64
+	intervalLossPcts []float64
+	intervalMOSs     []float64
+	degradedSeconds  float64
+}
+
+type snapshotInboundSummary struct {
+	activeSeconds float64
+	jitterMs      float64
+	hasJitter     bool
+	lossPct       float64
+	hasLoss       bool
 }
 
 type minuteAggregator struct {
-	scorer      Scorer
-	prevStreams map[streamKey]streamState
-	buckets     map[int64]*MinuteBucket
-	pcIDs       map[string]struct{}
+	scorer       Scorer
+	prevStreams  map[streamKey]streamState
+	prevReportTS map[string]int64
+	buckets      map[int64]*MinuteBucket
+	pcIDs        map[string]struct{}
 
 	snapshotCount int
 	firstTS       int64
@@ -92,10 +123,11 @@ func NewMinuteAggregatorWithScorer(scorer Scorer) Aggregator {
 		scorer = NewScorer()
 	}
 	return &minuteAggregator{
-		scorer:      scorer,
-		prevStreams: make(map[streamKey]streamState),
-		pcIDs:       make(map[string]struct{}),
-		buckets:     make(map[int64]*MinuteBucket),
+		scorer:       scorer,
+		prevStreams:  make(map[streamKey]streamState),
+		prevReportTS: make(map[string]int64),
+		pcIDs:        make(map[string]struct{}),
+		buckets:      make(map[int64]*MinuteBucket),
 	}
 }
 
@@ -111,14 +143,37 @@ func (a *minuteAggregator) AddReport(report model.SnapshotReport) {
 	if report.AudioRTTMs > 0 {
 		delta.sumRTTMs += report.AudioRTTMs
 		delta.rttSamples++
+		delta.rtts = append(delta.rtts, report.AudioRTTMs)
 		if delta.maxRTTMs < report.AudioRTTMs {
 			delta.maxRTTMs = report.AudioRTTMs
 		}
 	}
 
-	a.accumulateInbound(report, delta)
-	a.accumulateOutbound(report, delta)
+	inSummary := a.accumulateInbound(report, delta)
+	outSec := a.accumulateOutbound(report, delta)
+	a.accumulateRemoteInbound(report, delta)
 	a.accumulateMediaSources(report, delta)
+
+	snapDurationSec := math.Max(inSummary.activeSeconds, outSec)
+	if snapDurationSec <= 0 {
+		if prevTS, ok := a.prevReportTS[report.PCID]; ok && report.Timestamp > prevTS {
+			snapDurationSec = math.Min(60.0, float64(report.Timestamp-prevTS)/1000.0)
+		}
+	}
+	a.prevReportTS[report.PCID] = report.Timestamp
+
+	if report.AudioRTTMs > 0 || inSummary.hasJitter || inSummary.hasLoss {
+		snapMOS := a.scorer.CalculateMOS(report.AudioRTTMs, inSummary.jitterMs, inSummary.lossPct)
+		delta.intervalMOSs = append(delta.intervalMOSs, snapMOS)
+
+		isDegraded := report.AudioRTTMs > degradedRTTThresholdMs ||
+			inSummary.jitterMs > degradedJitterThresholdMs ||
+			inSummary.lossPct > degradedLossThresholdPct ||
+			snapMOS < degradedMOSThreshold
+		if isDegraded && snapDurationSec > 0 {
+			delta.degradedSeconds += snapDurationSec
+		}
+	}
 }
 
 func (a *minuteAggregator) SnapshotCount() int {
@@ -211,15 +266,21 @@ func (a *minuteAggregator) Summarize(metrics []model.MinuteMetric) model.Session
 	summary.EndTime = &end
 
 	var sumInKbps, sumOutKbps, sumRTT, sumJitter, sumJBD, sumConceal, sumAudio, sumScore, sumMOS float64
-	var rttCount, jitterCount, jbdCount, audioCount int
+	var sumRemoteJitter, sumRemoteFrac float64
+	var rttCount, jitterCount, jbdCount, audioCount, remoteJitterCount, remoteFracCount int
 
 	for i, m := range metrics {
 		summary.TotalPacketsReceived += m.PacketsReceived
 		summary.TotalPacketsSent += m.PacketsSent
 		summary.TotalPacketsLost += m.PacketsLost
+		summary.TotalPacketsDiscarded += m.PacketsDiscarded
+		summary.TotalRemotePacketsLost += m.RemotePacketsLost
 		summary.TotalBytesReceived += m.BytesReceived
 		summary.TotalBytesSent += m.BytesSent
+		summary.TotalInsertedSamplesForDeceleration += m.InsertedSamplesForDeceleration
+		summary.TotalRemovedSamplesForAcceleration += m.RemovedSamplesForAcceleration
 		summary.TotalConcealmentEvents += m.ConcealmentEvents
+		summary.TotalDegradedSeconds += m.DegradedSeconds
 		summary.TotalAudioEnergy += m.TotalAudioEnergy
 
 		sumInKbps += m.InboundBitrateKbps
@@ -231,16 +292,27 @@ func (a *minuteAggregator) Summarize(metrics []model.MinuteMetric) model.Session
 		if m.RTTms > 0 {
 			sumRTT += m.RTTms
 			rttCount++
-			if m.RTTms > summary.MaxRTTMs {
-				summary.MaxRTTMs = m.RTTms
-			}
+		}
+		if m.MaxRTTMs > summary.MaxRTTMs {
+			summary.MaxRTTMs = m.MaxRTTMs
+		}
+		if m.P95RTTMs > summary.MaxP95RTTMs {
+			summary.MaxP95RTTMs = m.P95RTTMs
 		}
 		if m.JitterMs > 0 {
 			sumJitter += m.JitterMs
 			jitterCount++
-			if m.JitterMs > summary.MaxJitterMs {
-				summary.MaxJitterMs = m.JitterMs
-			}
+		}
+		if m.MaxJitterMs > summary.MaxJitterMs {
+			summary.MaxJitterMs = m.MaxJitterMs
+		}
+		if m.RemoteJitterMs > 0 {
+			sumRemoteJitter += m.RemoteJitterMs
+			remoteJitterCount++
+		}
+		if m.RemoteFractionLostPct > 0 {
+			sumRemoteFrac += m.RemoteFractionLostPct
+			remoteFracCount++
 		}
 		if m.JitterBufferDelayMs > 0 {
 			sumJBD += m.JitterBufferDelayMs
@@ -256,8 +328,8 @@ func (a *minuteAggregator) Summarize(metrics []model.MinuteMetric) model.Session
 			sumAudio += m.AudioLevel
 			audioCount++
 		}
-		if i == 0 || m.MOS < summary.MinMOS {
-			summary.MinMOS = m.MOS
+		if i == 0 || m.MinMOS < summary.MinMOS {
+			summary.MinMOS = m.MinMOS
 			worst := m.MinuteTime
 			summary.WorstMinute = &worst
 		}
@@ -265,16 +337,20 @@ func (a *minuteAggregator) Summarize(metrics []model.MinuteMetric) model.Session
 
 	n := float64(len(metrics))
 	summary.OverallPacketLossRatePct = round2(safeDiv(float64(summary.TotalPacketsLost), float64(summary.TotalPacketsReceived+summary.TotalPacketsLost)) * 100.0)
+	summary.AvgRemoteJitterMs = round2(safeDiv(sumRemoteJitter, float64(remoteJitterCount)))
+	summary.AvgRemoteFractionLostPct = round2(safeDiv(sumRemoteFrac, float64(remoteFracCount)))
 	summary.AvgInboundBitrateKbps = round2(sumInKbps / n)
 	summary.AvgOutboundBitrateKbps = round2(sumOutKbps / n)
 	summary.AvgRTTMs = round2(safeDiv(sumRTT, float64(rttCount)))
 	summary.MaxRTTMs = round2(summary.MaxRTTMs)
+	summary.MaxP95RTTMs = round2(summary.MaxP95RTTMs)
 	summary.AvgJitterMs = round2(safeDiv(sumJitter, float64(jitterCount)))
 	summary.MaxJitterMs = round2(summary.MaxJitterMs)
 	summary.AvgJitterBufferDelayMs = round2(safeDiv(sumJBD, float64(jbdCount)))
 	summary.MaxJitterBufferDelayMs = round2(summary.MaxJitterBufferDelayMs)
 	summary.AvgActiveConcealmentPct = round2(sumConceal / n)
 	summary.MaxActiveConcealmentPct = round2(summary.MaxActiveConcealmentPct)
+	summary.TotalDegradedSeconds = round2(summary.TotalDegradedSeconds)
 	summary.AvgAudioLevel = safeDiv(sumAudio, float64(audioCount))
 	summary.AverageScore = round2(sumScore / n)
 	summary.AverageMOS = round2(sumMOS / n)
@@ -318,8 +394,12 @@ func (a *minuteAggregator) getOrCreateMinuteData(ts int64, pcid string) *MinuteD
 	return delta
 }
 
-func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta *MinuteData) {
-	var snapInboundSec float64
+func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta *MinuteData) snapshotInboundSummary {
+	var summary snapshotInboundSummary
+	var snapPktsRecv, snapPktsLost int64
+	var snapSumJitter float64
+	var snapJitterCount int
+
 	for _, curr := range report.InboundStreams {
 		key := makeStreamKey(report.PCID, curr)
 		prevState, exists := a.prevStreams[key]
@@ -327,9 +407,12 @@ func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta 
 		var (
 			dPacketsLost              int64
 			dPacketsReceived          int64
+			dPacketsDiscarded         int64
 			dBytesReceived            int64
 			dJitterBufferDelay        float64
 			dJitterBufferEmittedCount int64
+			dInsertedDecel            int64
+			dRemovedAccel             int64
 			dConcealedSamples         int64
 			dSilentConcealedSamples   int64
 			dConcealmentEvents        int64
@@ -341,9 +424,12 @@ func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta 
 		if !exists {
 			dPacketsReceived = curr.PacketsReceived
 			dPacketsLost = curr.PacketsLost
+			dPacketsDiscarded = curr.PacketsDiscarded
 			dBytesReceived = curr.BytesReceived
 			dJitterBufferDelay = curr.JitterBufferDelay
 			dJitterBufferEmittedCount = curr.JitterBufferEmittedCount
+			dInsertedDecel = curr.InsertedSamplesForDeceleration
+			dRemovedAccel = curr.RemovedSamplesForAcceleration
 			dConcealedSamples = curr.ConcealedSamples
 			dSilentConcealedSamples = curr.SilentConcealedSamples
 			dConcealmentEvents = curr.ConcealmentEvents
@@ -356,9 +442,12 @@ func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta 
 		} else {
 			dPacketsReceived = calcDeltaInt64(curr.PacketsReceived, prevState.lastStats.PacketsReceived)
 			dPacketsLost = calcDeltaInt64(curr.PacketsLost, prevState.lastStats.PacketsLost)
+			dPacketsDiscarded = calcDeltaInt64(curr.PacketsDiscarded, prevState.lastStats.PacketsDiscarded)
 			dBytesReceived = calcDeltaInt64(curr.BytesReceived, prevState.lastStats.BytesReceived)
 			dJitterBufferDelay = calcDeltaF64(curr.JitterBufferDelay, prevState.lastStats.JitterBufferDelay)
 			dJitterBufferEmittedCount = calcDeltaInt64(curr.JitterBufferEmittedCount, prevState.lastStats.JitterBufferEmittedCount)
+			dInsertedDecel = calcDeltaInt64(curr.InsertedSamplesForDeceleration, prevState.lastStats.InsertedSamplesForDeceleration)
+			dRemovedAccel = calcDeltaInt64(curr.RemovedSamplesForAcceleration, prevState.lastStats.RemovedSamplesForAcceleration)
 			dConcealedSamples = calcDeltaInt64(curr.ConcealedSamples, prevState.lastStats.ConcealedSamples)
 			dSilentConcealedSamples = calcDeltaInt64(curr.SilentConcealedSamples, prevState.lastStats.SilentConcealedSamples)
 			dConcealmentEvents = calcDeltaInt64(curr.ConcealmentEvents, prevState.lastStats.ConcealmentEvents)
@@ -372,21 +461,29 @@ func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta 
 
 		delta.packetsReceived += dPacketsReceived
 		delta.packetsLost += dPacketsLost
+		delta.packetsDiscarded += dPacketsDiscarded
 		delta.bytesReceived += dBytesReceived
 		delta.jitterBufferDelay += dJitterBufferDelay
 		delta.jitterBufferEmittedCount += dJitterBufferEmittedCount
+		delta.insertedSamplesForDeceleration += dInsertedDecel
+		delta.removedSamplesForAcceleration += dRemovedAccel
 		delta.concealedSamples += dConcealedSamples
 		delta.silentConcealedSamples += dSilentConcealedSamples
 		delta.concealmentEvents += dConcealmentEvents
 		delta.totalSamplesReceived += dTotalSamplesReceived
 		delta.totalAudioEnergy += dTotalAudioEnergy
 
-		if intervalSecs > snapInboundSec && (dPacketsReceived > 0 || dBytesReceived > 0) {
-			snapInboundSec = intervalSecs
+		snapPktsRecv += dPacketsReceived
+		snapPktsLost += dPacketsLost
+
+		if intervalSecs > summary.activeSeconds && (dPacketsReceived > 0 || dBytesReceived > 0) {
+			summary.activeSeconds = intervalSecs
 		}
 		if dPacketsReceived > 0 {
 			delta.sumJitter += curr.Jitter
 			delta.jitterSamples++
+			snapSumJitter += curr.Jitter
+			snapJitterCount++
 			if curr.AudioLevel > 0 {
 				delta.sumAudioLevel += curr.AudioLevel
 				delta.audioLvlSamples++
@@ -395,10 +492,24 @@ func (a *minuteAggregator) accumulateInbound(report model.SnapshotReport, delta 
 
 		a.prevStreams[key] = streamState{lastStats: curr, lastTS: report.Timestamp}
 	}
-	delta.inboundActiveSeconds += snapInboundSec
+
+	delta.inboundActiveSeconds += summary.activeSeconds
+
+	if snapJitterCount > 0 {
+		summary.jitterMs = (snapSumJitter / float64(snapJitterCount)) * 1000.0
+		summary.hasJitter = true
+		delta.jitters = append(delta.jitters, summary.jitterMs)
+	}
+	if snapPktsRecv+snapPktsLost > 0 {
+		summary.lossPct = (float64(snapPktsLost) / float64(snapPktsRecv+snapPktsLost)) * 100.0
+		summary.hasLoss = true
+		delta.intervalLossPcts = append(delta.intervalLossPcts, summary.lossPct)
+	}
+
+	return summary
 }
 
-func (a *minuteAggregator) accumulateOutbound(report model.SnapshotReport, delta *MinuteData) {
+func (a *minuteAggregator) accumulateOutbound(report model.SnapshotReport, delta *MinuteData) float64 {
 	var snapOutboundSec float64
 	for _, curr := range report.OutboundStreams {
 		key := makeStreamKey(report.PCID, curr)
@@ -432,6 +543,33 @@ func (a *minuteAggregator) accumulateOutbound(report model.SnapshotReport, delta
 		a.prevStreams[key] = streamState{lastStats: curr, lastTS: report.Timestamp}
 	}
 	delta.outboundActiveSeconds += snapOutboundSec
+	return snapOutboundSec
+}
+
+func (a *minuteAggregator) accumulateRemoteInbound(report model.SnapshotReport, delta *MinuteData) {
+	for _, curr := range report.RemoteInboundStreams {
+		key := makeStreamKey(report.PCID, curr)
+		prevState, exists := a.prevStreams[key]
+
+		var dRemoteLost int64
+		if !exists {
+			if curr.PacketsLost > 0 {
+				dRemoteLost = curr.PacketsLost
+			}
+		} else {
+			dRemoteLost = calcDeltaInt64(curr.PacketsLost, prevState.lastStats.PacketsLost)
+		}
+		delta.remotePacketsLost += dRemoteLost
+
+		if curr.Jitter > 0 || len(report.OutboundStreams) > 0 {
+			delta.sumRemoteJitter += curr.Jitter
+			delta.remoteJitterSamples++
+		}
+		delta.sumRemoteFractionLost += curr.FractionLost
+		delta.remoteFractionSamples++
+
+		a.prevStreams[key] = streamState{lastStats: curr, lastTS: report.Timestamp}
+	}
 }
 
 func (a *minuteAggregator) accumulateMediaSources(report model.SnapshotReport, delta *MinuteData) {
@@ -489,10 +627,14 @@ func mergeMinuteData(byPCID map[string]*MinuteData) MinuteData {
 		merged.packetsSent += d.packetsSent
 		merged.packetsReceived += d.packetsReceived
 		merged.packetsLost += d.packetsLost
+		merged.packetsDiscarded += d.packetsDiscarded
+		merged.remotePacketsLost += d.remotePacketsLost
 		merged.bytesSent += d.bytesSent
 		merged.bytesReceived += d.bytesReceived
 		merged.jitterBufferDelay += d.jitterBufferDelay
 		merged.jitterBufferEmittedCount += d.jitterBufferEmittedCount
+		merged.insertedSamplesForDeceleration += d.insertedSamplesForDeceleration
+		merged.removedSamplesForAcceleration += d.removedSamplesForAcceleration
 		merged.concealedSamples += d.concealedSamples
 		merged.silentConcealedSamples += d.silentConcealedSamples
 		merged.concealmentEvents += d.concealmentEvents
@@ -500,6 +642,10 @@ func mergeMinuteData(byPCID map[string]*MinuteData) MinuteData {
 		merged.totalAudioEnergy += d.totalAudioEnergy
 		merged.sumJitter += d.sumJitter
 		merged.jitterSamples += d.jitterSamples
+		merged.sumRemoteJitter += d.sumRemoteJitter
+		merged.remoteJitterSamples += d.remoteJitterSamples
+		merged.sumRemoteFractionLost += d.sumRemoteFractionLost
+		merged.remoteFractionSamples += d.remoteFractionSamples
 		merged.sumAudioLevel += d.sumAudioLevel
 		merged.audioLvlSamples += d.audioLvlSamples
 		merged.mediaSumAudioLevel += d.mediaSumAudioLevel
@@ -509,6 +655,11 @@ func mergeMinuteData(byPCID map[string]*MinuteData) MinuteData {
 		if d.maxRTTMs > merged.maxRTTMs {
 			merged.maxRTTMs = d.maxRTTMs
 		}
+		merged.rtts = append(merged.rtts, d.rtts...)
+		merged.jitters = append(merged.jitters, d.jitters...)
+		merged.intervalLossPcts = append(merged.intervalLossPcts, d.intervalLossPcts...)
+		merged.intervalMOSs = append(merged.intervalMOSs, d.intervalMOSs...)
+		merged.degradedSeconds += d.degradedSeconds
 	}
 	return merged
 }

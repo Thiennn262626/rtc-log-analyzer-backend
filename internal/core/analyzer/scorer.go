@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"math"
+	"sort"
 	"time"
 	"webrtc-log-analyzer/internal/core/model"
 )
@@ -49,29 +50,57 @@ func (s *defaultScorer) ScoreMinute(pcid string, m MinuteData, ts int64) model.M
 	avg := (lossScore + rttScore + jitterScore + jbScore + concealScore + bitrateScore + activityScore) / 7.0
 	mos := s.CalculateMOS(rttAvg, jitterAvgMs, packetLossRate)
 
+	maxRTT := sliceMax(m.rtts)
+	if maxRTT == 0 && m.maxRTTMs > 0 {
+		maxRTT = m.maxRTTMs
+	}
+	minMOS := mos
+	if len(m.intervalMOSs) > 0 {
+		minMOS = sliceMin(m.intervalMOSs)
+	}
+
+	remoteJitterAvgMs := safeDiv(m.sumRemoteJitter, float64(m.remoteJitterSamples)) * 1000.0
+	remoteFractionLostPct := safeDiv(m.sumRemoteFractionLost, float64(m.remoteFractionSamples)) * 100.0
+
 	return model.MinuteMetric{
 		PCID:       pcid,
 		MinuteTime: time.UnixMilli(ts),
 
-		PacketsReceived:          m.packetsReceived,
-		PacketsSent:              m.packetsSent,
-		PacketsLost:              m.packetsLost,
-		PacketLossRate:           packetLossRate,
-		BytesReceived:            m.bytesReceived,
-		BytesSent:                m.bytesSent,
-		InboundBitrateKbps:       round2(inboundBitrateKbps),
-		OutboundBitrateKbps:      round2(outboundBitrateKbps),
-		JitterMs:                 jitterAvgMs,
-		JitterBufferDelayMs:      jitterBufferDelayAvgMs,
-		JitterBufferEmittedCount: m.jitterBufferEmittedCount,
-		RTTms:                    rttAvg,
-		AudioLevel:               audioLevelAvg,
-		ConcealedSamples:         m.concealedSamples,
-		SilentConcealedSamples:   m.silentConcealedSamples,
-		ConcealmentEvents:        m.concealmentEvents,
-		TotalSamplesReceived:     m.totalSamplesReceived,
-		ActiveConcealmentRatePct: round2(activeConcealPct),
-		TotalAudioEnergy:         m.totalAudioEnergy,
+		PacketsReceived:                m.packetsReceived,
+		PacketsSent:                    m.packetsSent,
+		PacketsLost:                    m.packetsLost,
+		PacketsDiscarded:               m.packetsDiscarded,
+		PacketLossRate:                 packetLossRate,
+		MaxPacketLossRate:              round2(sliceMax(m.intervalLossPcts)),
+		P95PacketLossRate:              round2(slicePercentile(m.intervalLossPcts, 95)),
+		PacketLossStdDev:               round2(sliceStdDev(m.intervalLossPcts)),
+		RemotePacketsLost:              m.remotePacketsLost,
+		RemoteFractionLostPct:          round2(remoteFractionLostPct),
+		RemoteJitterMs:                 round2(remoteJitterAvgMs),
+		BytesReceived:                  m.bytesReceived,
+		BytesSent:                      m.bytesSent,
+		InboundBitrateKbps:             round2(inboundBitrateKbps),
+		OutboundBitrateKbps:            round2(outboundBitrateKbps),
+		JitterMs:                       jitterAvgMs,
+		MaxJitterMs:                    round2(sliceMax(m.jitters)),
+		P95JitterMs:                    round2(slicePercentile(m.jitters, 95)),
+		JitterStdDevMs:                 round2(sliceStdDev(m.jitters)),
+		JitterBufferDelayMs:            jitterBufferDelayAvgMs,
+		JitterBufferEmittedCount:       m.jitterBufferEmittedCount,
+		InsertedSamplesForDeceleration: m.insertedSamplesForDeceleration,
+		RemovedSamplesForAcceleration:  m.removedSamplesForAcceleration,
+		RTTms:                          rttAvg,
+		MaxRTTMs:                       round2(maxRTT),
+		P95RTTMs:                       round2(slicePercentile(m.rtts, 95)),
+		RTTStdDevMs:                    round2(sliceStdDev(m.rtts)),
+		AudioLevel:                     audioLevelAvg,
+		ConcealedSamples:               m.concealedSamples,
+		SilentConcealedSamples:         m.silentConcealedSamples,
+		ConcealmentEvents:              m.concealmentEvents,
+		TotalSamplesReceived:           m.totalSamplesReceived,
+		ActiveConcealmentRatePct:       round2(activeConcealPct),
+		TotalAudioEnergy:               m.totalAudioEnergy,
+		DegradedSeconds:                round2(math.Min(60.0, m.degradedSeconds)),
 
 		PacketLossScore:        round2(lossScore),
 		BitrateScore:           round2(bitrateScore),
@@ -82,7 +111,8 @@ func (s *defaultScorer) ScoreMinute(pcid string, m MinuteData, ts int64) model.M
 		RTTScore:               round2(rttScore),
 		AverageScore:           round2(avg),
 
-		MOS: mos,
+		MOS:    mos,
+		MinMOS: round2(minMOS),
 	}
 }
 
@@ -207,4 +237,71 @@ func safeDiv(num, den float64) float64 {
 		return 0
 	}
 	return num / den
+}
+
+func sliceMin(vals []float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	minVal := vals[0]
+	for _, v := range vals[1:] {
+		if v < minVal {
+			minVal = v
+		}
+	}
+	return minVal
+}
+
+func sliceMax(vals []float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	maxVal := vals[0]
+	for _, v := range vals[1:] {
+		if v > maxVal {
+			maxVal = v
+		}
+	}
+	return maxVal
+}
+
+func slicePercentile(vals []float64, p float64) float64 {
+	n := len(vals)
+	if n == 0 {
+		return 0
+	}
+	if n == 1 {
+		return vals[0]
+	}
+	sorted := make([]float64, n)
+	copy(sorted, vals)
+	sort.Float64s(sorted)
+
+	pos := clamp(p/100.0, 0.0, 1.0) * float64(n-1)
+	lo := int(math.Floor(pos))
+	hi := int(math.Ceil(pos))
+	if lo == hi {
+		return sorted[lo]
+	}
+	weight := pos - float64(lo)
+	return sorted[lo]*(1.0-weight) + sorted[hi]*weight
+}
+
+func sliceStdDev(vals []float64) float64 {
+	n := len(vals)
+	if n <= 1 {
+		return 0
+	}
+	var sum float64
+	for _, v := range vals {
+		sum += v
+	}
+	mean := sum / float64(n)
+
+	var sqDiff float64
+	for _, v := range vals {
+		d := v - mean
+		sqDiff += d * d
+	}
+	return math.Sqrt(sqDiff / float64(n))
 }

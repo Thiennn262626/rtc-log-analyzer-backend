@@ -165,8 +165,14 @@ func (p *streamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 	var totalAudioLevel float64
 	var inboundCount int
 
+	var totalRemoteJitter, totalRemoteFractionLost float64
+	var remoteInboundCount int
+
 	for _, entry := range raw.Stats {
-		if entry.Type != model.TypeInboundRtp && entry.Type != model.TypeOutboundRtp && entry.Type != model.TypeMediaSource {
+		if entry.Type != model.TypeInboundRtp &&
+			entry.Type != model.TypeOutboundRtp &&
+			entry.Type != model.TypeRemoteInbound &&
+			entry.Type != model.TypeMediaSource {
 			continue
 		}
 		if entry.Kind != model.KindAudio && entry.MediaType != model.KindAudio {
@@ -185,8 +191,11 @@ func (p *streamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 			report.InboundStreams = append(report.InboundStreams, stream)
 			report.TotalPacketsReceived += entry.PacketsReceived
 			report.TotalPacketsLost += entry.PacketsLost
+			report.TotalPacketsDiscarded += entry.PacketsDiscarded
 			report.TotalBytesReceived += entry.BytesReceived
 			report.TotalConcealedSamples += entry.ConcealedSamples
+			report.TotalInsertedSamplesForDeceleration += entry.InsertedSamplesForDeceleration
+			report.TotalRemovedSamplesForAcceleration += entry.RemovedSamplesForAcceleration
 			totalJitter += entry.Jitter
 			totalJitterBufferDelay += entry.JitterBufferDelay
 			totalJitterBufferEmittedCount += entry.JitterBufferEmittedCount
@@ -196,6 +205,12 @@ func (p *streamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 			report.OutboundStreams = append(report.OutboundStreams, stream)
 			report.TotalPacketsSent += entry.PacketsSent
 			report.TotalBytesSent += entry.BytesSent
+		case model.TypeRemoteInbound:
+			report.RemoteInboundStreams = append(report.RemoteInboundStreams, stream)
+			report.TotalRemotePacketsLost += entry.PacketsLost
+			totalRemoteJitter += entry.Jitter
+			totalRemoteFractionLost += entry.FractionLost
+			remoteInboundCount++
 		case model.TypeMediaSource:
 			report.MediaSources = append(report.MediaSources, stream)
 		}
@@ -207,32 +222,40 @@ func (p *streamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 		report.AvgJitterEmittedCount = float64(totalJitterBufferEmittedCount) / float64(inboundCount)
 		report.AvgAudioLevel = totalAudioLevel / float64(inboundCount)
 	}
+	if remoteInboundCount > 0 {
+		report.AvgRemoteJitter = (1000 * totalRemoteJitter) / float64(remoteInboundCount)
+		report.AvgRemoteFractionLostPct = (totalRemoteFractionLost / float64(remoteInboundCount)) * 100.0
+	}
 
 	return report
 }
 
 func toAudioStreamStats(entry model.RawStats, kind string, rttms float64) model.AudioStreamStats {
 	return model.AudioStreamStats{
-		ID:                       entry.ID,
-		Type:                     entry.Type,
-		Kind:                     kind,
-		SSRC:                     entry.SSRC,
-		Timestamp:                entry.Timestamp,
-		PacketsSent:              entry.PacketsSent,
-		PacketsReceived:          entry.PacketsReceived,
-		PacketsLost:              entry.PacketsLost,
-		BytesSent:                entry.BytesSent,
-		BytesReceived:            entry.BytesReceived,
-		Jitter:                   entry.Jitter,
-		JitterBufferDelay:        entry.JitterBufferDelay,
-		JitterBufferEmittedCount: entry.JitterBufferEmittedCount,
-		ConcealedSamples:         entry.ConcealedSamples,
-		SilentConcealedSamples:   entry.SilentConcealedSamples,
-		ConcealmentEvents:        entry.ConcealmentEvents,
-		AudioLevel:               entry.AudioLevel,
-		TotalSamplesReceived:     entry.TotalSamplesReceived,
-		TotalAudioEnergy:         entry.TotalAudioEnergy,
-		AudioRTTMs:               rttms,
+		ID:                             entry.ID,
+		Type:                           entry.Type,
+		Kind:                           kind,
+		SSRC:                           entry.SSRC,
+		Timestamp:                      entry.Timestamp,
+		PacketsSent:                    entry.PacketsSent,
+		PacketsReceived:                entry.PacketsReceived,
+		PacketsLost:                    entry.PacketsLost,
+		PacketsDiscarded:               entry.PacketsDiscarded,
+		FractionLost:                   entry.FractionLost,
+		BytesSent:                      entry.BytesSent,
+		BytesReceived:                  entry.BytesReceived,
+		Jitter:                         entry.Jitter,
+		JitterBufferDelay:              entry.JitterBufferDelay,
+		JitterBufferEmittedCount:       entry.JitterBufferEmittedCount,
+		InsertedSamplesForDeceleration: entry.InsertedSamplesForDeceleration,
+		RemovedSamplesForAcceleration:  entry.RemovedSamplesForAcceleration,
+		ConcealedSamples:               entry.ConcealedSamples,
+		SilentConcealedSamples:         entry.SilentConcealedSamples,
+		ConcealmentEvents:              entry.ConcealmentEvents,
+		AudioLevel:                     entry.AudioLevel,
+		TotalSamplesReceived:           entry.TotalSamplesReceived,
+		TotalAudioEnergy:               entry.TotalAudioEnergy,
+		AudioRTTMs:                     rttms,
 	}
 }
 
