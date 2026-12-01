@@ -18,8 +18,8 @@ func NewStreamParser() *StreamParser {
 	return &StreamParser{}
 }
 
-// ParseStream reads WebRTC stats snapshots from r, aggregates them per minute, and returns scored minute metrics.
-func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.MinuteMetric, error) {
+// ParseIntoAggregator streams WebRTC stats snapshots from r into a MinuteAggregator.
+func (p *StreamParser) ParseIntoAggregator(ctx context.Context, r io.Reader) (*MinuteAggregator, error) {
 	reader := bufio.NewReaderSize(r, 256*1024) // 256KB read buffer
 	lineNum := 0
 
@@ -68,6 +68,15 @@ func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.Mi
 		}
 	}
 
+	return agg, nil
+}
+
+// ParseStream reads WebRTC stats snapshots from r, aggregates them per minute, and returns scored minute metrics.
+func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.MinuteMetric, error) {
+	agg, err := p.ParseIntoAggregator(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	return agg.BuildMinuteMetrics(), nil
 }
 

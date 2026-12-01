@@ -48,6 +48,26 @@ func (s *s3Service) GetObjectStream(ctx context.Context, bucket string, objectNa
 	return obj, nil
 }
 
+func (s *s3Service) ListObjects(ctx context.Context, bucket string, prefix string) ([]ObjectInfo, error) {
+	opts := minio.ListObjectsOptions{
+		Prefix:    prefix,
+		Recursive: true,
+	}
+
+	var objects []ObjectInfo
+	for obj := range s.client.ListObjects(ctx, bucket, opts) {
+		if obj.Err != nil {
+			return nil, fmt.Errorf("failed to list objects in bucket %s: %w", bucket, obj.Err)
+		}
+		objects = append(objects, ObjectInfo{
+			Key:          obj.Key,
+			Size:         obj.Size,
+			LastModified: obj.LastModified,
+		})
+	}
+	return objects, nil
+}
+
 func (s *s3Service) CheckBucketExists(ctx context.Context, bucket string) (bool, error) {
 	if isExists, err := s.client.BucketExists(ctx, bucket); err != nil {
 		return false, fmt.Errorf("failed to check if bucket exists: %w", err)

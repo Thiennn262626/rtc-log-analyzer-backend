@@ -62,7 +62,8 @@ func NewApp(cfg *config.Config) (*Application, error) {
 
 	// 4. Khởi tạo Fiber engine & ModuleContext
 	engine := fiber.New(fiber.Config{
-		AppName: "webrtc-log-analyzer",
+		AppName:   "webrtc-log-analyzer",
+		BodyLimit: 256 * 1024 * 1024,
 	})
 
 	mc := NewModuleContext(cfg, mongoDB, clDriver, s3Client)
@@ -70,6 +71,7 @@ func NewApp(cfg *config.Config) (*Application, error) {
 	// 5. Khởi tạo các Modules chuẩn theo setup của dự án
 	modules := []Module{
 		NewUserModule(mc),
+		NewAnalyzerModule(mc),
 	}
 
 	// 6. Đăng ký toàn bộ Middlewares & Routes qua hàm routes.RegisterRoutes

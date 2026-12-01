@@ -301,17 +301,33 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 	}
 }
 
-func (a *MinuteAggregator) BuildMinuteMetrics() []model.MinuteMetric {
-	if len(a.buckets) == 0 {
-		return nil
-	}
+func (a *MinuteAggregator) SnapshotCount() int {
+	return a.snapshotCount
+}
 
+func (a *MinuteAggregator) PCIDs() []string {
+	ids := make([]string, 0, len(a.pcIDs))
+	for id := range a.pcIDs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (a *MinuteAggregator) sortedBucketTimestamps() []int64 {
 	bucketTSList := make([]int64, 0, len(a.buckets))
 	for _, bucket := range a.buckets {
 		bucketTSList = append(bucketTSList, bucket.bucketTimestampMs)
 	}
-
 	sort.Slice(bucketTSList, func(i, j int) bool { return bucketTSList[i] < bucketTSList[j] })
+	return bucketTSList
+}
+
+func (a *MinuteAggregator) BuildMinuteMetrics() []model.MinuteMetric {
+	bucketTSList := a.sortedBucketTimestamps()
+	if len(bucketTSList) == 0 {
+		return nil
+	}
 
 	results := make([]model.MinuteMetric, 0, len(bucketTSList))
 
@@ -330,6 +346,169 @@ func (a *MinuteAggregator) BuildMinuteMetrics() []model.MinuteMetric {
 	}
 
 	return results
+}
+
+func (a *MinuteAggregator) BuildMinuteMetricsByPCID() map[string][]model.MinuteMetric {
+	bucketTSList := a.sortedBucketTimestamps()
+	if len(bucketTSList) == 0 {
+		return nil
+	}
+
+	byPCID := make(map[string][]model.MinuteMetric)
+	for _, ts := range bucketTSList {
+		bucket := a.buckets[ts]
+		if bucket == nil {
+			continue
+		}
+		for pcid, delta := range bucket.byPCID {
+			if delta == nil {
+				continue
+			}
+			byPCID[pcid] = append(byPCID[pcid], buildMetricsFromDelta(pcid, *delta, ts))
+		}
+	}
+	return byPCID
+}
+
+func (a *MinuteAggregator) BuildRoomMinuteMetrics() []model.MinuteMetric {
+	bucketTSList := a.sortedBucketTimestamps()
+	if len(bucketTSList) == 0 {
+		return nil
+	}
+
+	results := make([]model.MinuteMetric, 0, len(bucketTSList))
+	for _, ts := range bucketTSList {
+		bucket := a.buckets[ts]
+		if bucket == nil || len(bucket.byPCID) == 0 {
+			continue
+		}
+		merged := mergeMinuteData(bucket.byPCID)
+		results = append(results, buildMetricsFromDelta("room", merged, ts))
+	}
+	return results
+}
+
+func mergeMinuteData(byPCID map[string]*MinuteData) MinuteData {
+	var merged MinuteData
+	for _, d := range byPCID {
+		if d == nil {
+			continue
+		}
+		merged.sampleCount += d.sampleCount
+		merged.inboundActiveSeconds += d.inboundActiveSeconds
+		merged.outboundActiveSeconds += d.outboundActiveSeconds
+		merged.packetsSent += d.packetsSent
+		merged.packetsReceived += d.packetsReceived
+		merged.packetsLost += d.packetsLost
+		merged.bytesSent += d.bytesSent
+		merged.bytesReceived += d.bytesReceived
+		merged.jitterBufferDelay += d.jitterBufferDelay
+		merged.jitterBufferEmittedCount += d.jitterBufferEmittedCount
+		merged.concealedSamples += d.concealedSamples
+		merged.silentConcealedSamples += d.silentConcealedSamples
+		merged.concealmentEvents += d.concealmentEvents
+		merged.totalSamplesReceived += d.totalSamplesReceived
+		merged.totalAudioEnergy += d.totalAudioEnergy
+		merged.sumJitter += d.sumJitter
+		merged.jitterSamples += d.jitterSamples
+		merged.sumAudioLevel += d.sumAudioLevel
+		merged.audioLvlSamples += d.audioLvlSamples
+		merged.mediaSumAudioLevel += d.mediaSumAudioLevel
+		merged.mediaAudioLvlSamples += d.mediaAudioLvlSamples
+		merged.sumRTTMs += d.sumRTTMs
+		merged.rttSamples += d.rttSamples
+		if d.maxRTTMs > merged.maxRTTMs {
+			merged.maxRTTMs = d.maxRTTMs
+		}
+	}
+	return merged
+}
+
+func (a *MinuteAggregator) Summarize(metrics []model.MinuteMetric) model.SessionSummary {
+	summary := model.SessionSummary{
+		DurationMinutes: len(metrics),
+		TotalSnapshots:  a.snapshotCount,
+		PCIDs:           a.PCIDs(),
+	}
+	if len(metrics) == 0 {
+		return summary
+	}
+
+	start := metrics[0].MinuteTime
+	end := metrics[len(metrics)-1].MinuteTime
+	summary.StartTime = &start
+	summary.EndTime = &end
+
+	var sumInKbps, sumOutKbps, sumRTT, sumJitter, sumJBD, sumConceal, sumAudio, sumScore, sumMOS float64
+	var rttCount, jitterCount, jbdCount, audioCount int
+
+	for i, m := range metrics {
+		summary.TotalPacketsReceived += m.PacketsReceived
+		summary.TotalPacketsSent += m.PacketsSent
+		summary.TotalPacketsLost += m.PacketsLost
+		summary.TotalBytesReceived += m.BytesReceived
+		summary.TotalBytesSent += m.BytesSent
+		summary.TotalConcealmentEvents += m.ConcealmentEvents
+		summary.TotalAudioEnergy += m.TotalAudioEnergy
+
+		sumInKbps += m.InboundBitrateKbps
+		sumOutKbps += m.OutboundBitrateKbps
+		sumConceal += m.ActiveConcealmentRatePct
+		sumScore += m.AverageScore
+		sumMOS += m.MOS
+
+		if m.RTTms > 0 {
+			sumRTT += m.RTTms
+			rttCount++
+			if m.RTTms > summary.MaxRTTMs {
+				summary.MaxRTTMs = m.RTTms
+			}
+		}
+		if m.JitterMs > 0 {
+			sumJitter += m.JitterMs
+			jitterCount++
+			if m.JitterMs > summary.MaxJitterMs {
+				summary.MaxJitterMs = m.JitterMs
+			}
+		}
+		if m.JitterBufferDelayMs > 0 {
+			sumJBD += m.JitterBufferDelayMs
+			jbdCount++
+			if m.JitterBufferDelayMs > summary.MaxJitterBufferDelayMs {
+				summary.MaxJitterBufferDelayMs = m.JitterBufferDelayMs
+			}
+		}
+		if m.ActiveConcealmentRatePct > summary.MaxActiveConcealmentPct {
+			summary.MaxActiveConcealmentPct = m.ActiveConcealmentRatePct
+		}
+		if m.AudioLevel > 0 {
+			sumAudio += m.AudioLevel
+			audioCount++
+		}
+		if i == 0 || m.MOS < summary.MinMOS {
+			summary.MinMOS = m.MOS
+			worst := m.MinuteTime
+			summary.WorstMinute = &worst
+		}
+	}
+
+	n := float64(len(metrics))
+	summary.OverallPacketLossRatePct = round2(safeDiv(float64(summary.TotalPacketsLost), float64(summary.TotalPacketsReceived+summary.TotalPacketsLost)) * 100.0)
+	summary.AvgInboundBitrateKbps = round2(sumInKbps / n)
+	summary.AvgOutboundBitrateKbps = round2(sumOutKbps / n)
+	summary.AvgRTTMs = round2(safeDiv(sumRTT, float64(rttCount)))
+	summary.MaxRTTMs = round2(summary.MaxRTTMs)
+	summary.AvgJitterMs = round2(safeDiv(sumJitter, float64(jitterCount)))
+	summary.MaxJitterMs = round2(summary.MaxJitterMs)
+	summary.AvgJitterBufferDelayMs = round2(safeDiv(sumJBD, float64(jbdCount)))
+	summary.MaxJitterBufferDelayMs = round2(summary.MaxJitterBufferDelayMs)
+	summary.AvgActiveConcealmentPct = round2(sumConceal / n)
+	summary.MaxActiveConcealmentPct = round2(summary.MaxActiveConcealmentPct)
+	summary.AvgAudioLevel = safeDiv(sumAudio, float64(audioCount))
+	summary.AverageScore = round2(sumScore / n)
+	summary.AverageMOS = round2(sumMOS / n)
+	summary.MinMOS = round2(summary.MinMOS)
+	return summary
 }
 
 func pickTopPCID(pcids map[string]*MinuteData) (string, *MinuteData, bool) {

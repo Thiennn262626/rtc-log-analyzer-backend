@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // AudioStreamStats contains the raw and computed audio stats for a single RTP stream.
 type AudioStreamStats struct {
 	ID        string  `json:"id"`
@@ -58,4 +60,45 @@ type SnapshotReport struct {
 	//
 	AvgAudioLevel         float64 `json:"avgAudioLevel"`
 	TotalConcealedSamples int64   `json:"totalConcealedSamples"`
+}
+
+// SessionSummary aggregates overall quality metrics across all analyzed minutes.
+type SessionSummary struct {
+	DurationMinutes          int        `json:"durationMinutes"`
+	TotalSnapshots           int        `json:"totalSnapshots"`
+	PCIDs                    []string   `json:"pcIds"`
+	StartTime                *time.Time `json:"startTime,omitempty"`
+	EndTime                  *time.Time `json:"endTime,omitempty"`
+	TotalPacketsReceived     int64      `json:"totalPacketsReceived"`
+	TotalPacketsSent         int64      `json:"totalPacketsSent"`
+	TotalPacketsLost         int64      `json:"totalPacketsLost"`
+	OverallPacketLossRatePct float64    `json:"overallPacketLossRatePct"`
+	TotalBytesReceived       int64      `json:"totalBytesReceived"`
+	TotalBytesSent           int64      `json:"totalBytesSent"`
+	AvgInboundBitrateKbps    float64    `json:"avgInboundBitrateKbps"`
+	AvgOutboundBitrateKbps   float64    `json:"avgOutboundBitrateKbps"`
+	AvgRTTMs                 float64    `json:"avgRttMs"`
+	MaxRTTMs                 float64    `json:"maxRttMs"`
+	AvgJitterMs              float64    `json:"avgJitterMs"`
+	MaxJitterMs              float64    `json:"maxJitterMs"`
+	AvgJitterBufferDelayMs   float64    `json:"avgJitterBufferDelayMs"`
+	MaxJitterBufferDelayMs   float64    `json:"maxJitterBufferDelayMs"`
+	AvgActiveConcealmentPct  float64    `json:"avgActiveConcealmentPct"`
+	MaxActiveConcealmentPct  float64    `json:"maxActiveConcealmentPct"`
+	TotalConcealmentEvents   int64      `json:"totalConcealmentEvents"`
+	AvgAudioLevel            float64    `json:"avgAudioLevel"`
+	TotalAudioEnergy         float64    `json:"totalAudioEnergy"`
+	AverageScore             float64    `json:"averageScore"`
+	AverageMOS               float64    `json:"averageMos"`
+	MinMOS                   float64    `json:"minMos"`
+	WorstMinute              *time.Time `json:"worstMinute,omitempty"`
+}
+
+// AnalyzeResult holds the structured output produced by the analyzer pipeline.
+type AnalyzeResult struct {
+	Source   string                    `json:"source"`
+	GroupBy  string                    `json:"groupBy"`
+	Summary  SessionSummary            `json:"summary"`
+	Timeline []MinuteMetric            `json:"timeline"`
+	ByPCID   map[string][]MinuteMetric `json:"byPcid,omitempty"`
 }

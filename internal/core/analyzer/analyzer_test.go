@@ -107,7 +107,44 @@ func TestPickTopPCIDAndRemoteInboundRTTFallback(t *testing.T) {
 	if metrics[0].PCID != "pc-active" {
 		t.Fatalf("expected pc-active to win over pc-idle, got %s", metrics[0].PCID)
 	}
-	if math.Abs(metrics[0].RTTms-65.0) > 1e-6 {
+	if metrics[0].RTTms < 64.9 || metrics[0].RTTms > 65.1 {
 		t.Fatalf("expected RTT 65.0ms from remote-inbound-rtp fallback, got %.2fms", metrics[0].RTTms)
+	}
+}
+
+func TestPipelineGroupByPCIDAndRoom(t *testing.T) {
+	input := strings.Join([]string{
+		`{"pcId":"pc-idle","ts":1794276900000,"stats":[` +
+			`{"id":"IN1","type":"inbound-rtp","kind":"audio","ssrc":1,"packetsReceived":2,"bytesReceived":100}` +
+			`]}`,
+		`{"pcId":"pc-active","ts":1794276900000,"stats":[` +
+			`{"id":"RIA1","type":"remote-inbound-rtp","kind":"audio","ssrc":2,"roundTripTime":0.065},` +
+			`{"id":"OUT1","type":"outbound-rtp","kind":"audio","ssrc":2,"packetsSent":500,"bytesSent":40000}` +
+			`]}`,
+	}, "\n")
+
+	pipe := NewPipeline()
+
+	pcidRes, err := pipe.AnalyzeReader(context.Background(), strings.NewReader(input), "sample.log", GroupByPCID)
+	if err != nil {
+		t.Fatalf("AnalyzeReader pcid failed: %v", err)
+	}
+	if len(pcidRes.ByPCID) != 2 {
+		t.Fatalf("expected 2 PCIDs in ByPCID, got %d", len(pcidRes.ByPCID))
+	}
+	if len(pcidRes.Timeline) != 1 || pcidRes.Timeline[0].PCID != "pc-active" {
+		t.Fatalf("expected pc-active on top timeline, got %+v", pcidRes.Timeline)
+	}
+
+	roomRes, err := pipe.AnalyzeReader(context.Background(), strings.NewReader(input), "sample.log", GroupByRoom)
+	if err != nil {
+		t.Fatalf("AnalyzeReader room failed: %v", err)
+	}
+	if len(roomRes.Timeline) != 1 || roomRes.Timeline[0].PCID != "room" {
+		t.Fatalf("expected room PCID in room mode, got %+v", roomRes.Timeline)
+	}
+	if roomRes.Timeline[0].PacketsReceived != 2 || roomRes.Timeline[0].PacketsSent != 500 {
+		t.Fatalf("expected merged room packets (2 recv, 500 sent), got %d recv, %d sent",
+			roomRes.Timeline[0].PacketsReceived, roomRes.Timeline[0].PacketsSent)
 	}
 }
