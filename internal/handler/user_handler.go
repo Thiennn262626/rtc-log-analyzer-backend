@@ -2,6 +2,7 @@ package handler
 
 import (
 	servicev1 "webrtc-log-analyzer/internal/service"
+	"webrtc-log-analyzer/pkg/response"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -17,8 +18,7 @@ func NewUserHandler(userService servicev1.UserService) UserHandler {
 }
 
 func (h UserHandler) GetUserInfo(ctx fiber.Ctx) error {
-	return ctx.JSON(fiber.Map{
-		"status":  "ok",
+	return response.OK(ctx, fiber.Map{
 		"message": "user info",
-	})
+	}, "Fetched user info successfully")
 }
