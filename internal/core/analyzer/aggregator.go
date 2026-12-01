@@ -13,6 +13,7 @@ type streamKey struct {
 	pcID       string
 	streamType string
 	ssrc       uint32
+	id         string
 }
 
 type streamState struct {
@@ -45,13 +46,15 @@ type MinuteData struct {
 	totalAudioEnergy         float64
 
 	// Gauges for averaging within the minute
-	sumJitter       float64
-	jitterSamples   int
-	sumAudioLevel   float64
-	audioLvlSamples int
-	sumRTTMs        float64
-	rttSamples      int
-	maxRTTMs        float64
+	sumJitter            float64
+	jitterSamples        int
+	sumAudioLevel        float64
+	audioLvlSamples      int
+	mediaSumAudioLevel   float64
+	mediaAudioLvlSamples int
+	sumRTTMs             float64
+	rttSamples           int
+	maxRTTMs             float64
 }
 
 type MinuteAggregator struct {
@@ -141,6 +144,9 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 			streamType: curr.Type,
 			ssrc:       curr.SSRC,
 		}
+		if curr.SSRC == 0 {
+			key.id = curr.ID
+		}
 
 		prevState, exists := a.prevStreams[key]
 		// gia tri delta giu 2 stats
@@ -170,23 +176,21 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 			dTotalSamplesReceived = curr.TotalSamplesReceived
 			dTotalAudioEnergy = curr.TotalAudioEnergy
 
-			if dTotalSamplesReceived > 0 {
-				intervalSecs = math.Min(60.0, float64(curr.TotalSamplesReceived)/opusSampleRate)
-			} else if dPacketsReceived > 0 {
-				intervalSecs = math.Min(60.0, float64(dPacketsReceived)*0.02)
-			}
+			sampleSecs := float64(dTotalSamplesReceived) / opusSampleRate
+			packetSecs := float64(dPacketsReceived) * 0.02
+			intervalSecs = math.Min(60.0, math.Max(sampleSecs, packetSecs))
 		} else {
 			// neu truoc do co state thi tinh delta cua 2 state
-			dPacketsReceived = intDelta(curr.PacketsReceived, prevState.lastStats.PacketsReceived)
-			dPacketsLost = intDelta(curr.PacketsLost, prevState.lastStats.PacketsLost)
-			dBytesReceived = intDelta(curr.BytesReceived, prevState.lastStats.BytesReceived)
-			dJitterBufferDelay = floatDelta(curr.JitterBufferDelay, prevState.lastStats.JitterBufferDelay)
-			dJitterBufferEmittedCount = intDelta(curr.JitterBufferEmittedCount, prevState.lastStats.JitterBufferEmittedCount)
-			dConcealedSamples = intDelta(curr.ConcealedSamples, prevState.lastStats.ConcealedSamples)
-			dSilentConcealedSamples = intDelta(curr.SilentConcealedSamples, prevState.lastStats.SilentConcealedSamples)
-			dConcealmentEvents = intDelta(curr.ConcealmentEvents, prevState.lastStats.ConcealmentEvents)
-			dTotalSamplesReceived = intDelta(curr.TotalSamplesReceived, prevState.lastStats.TotalSamplesReceived)
-			dTotalAudioEnergy = floatDelta(curr.TotalAudioEnergy, prevState.lastStats.TotalAudioEnergy)
+			dPacketsReceived = calcDeltaInt64(curr.PacketsReceived, prevState.lastStats.PacketsReceived)
+			dPacketsLost = calcDeltaInt64(curr.PacketsLost, prevState.lastStats.PacketsLost)
+			dBytesReceived = calcDeltaInt64(curr.BytesReceived, prevState.lastStats.BytesReceived)
+			dJitterBufferDelay = calcDeltaF64(curr.JitterBufferDelay, prevState.lastStats.JitterBufferDelay)
+			dJitterBufferEmittedCount = calcDeltaInt64(curr.JitterBufferEmittedCount, prevState.lastStats.JitterBufferEmittedCount)
+			dConcealedSamples = calcDeltaInt64(curr.ConcealedSamples, prevState.lastStats.ConcealedSamples)
+			dSilentConcealedSamples = calcDeltaInt64(curr.SilentConcealedSamples, prevState.lastStats.SilentConcealedSamples)
+			dConcealmentEvents = calcDeltaInt64(curr.ConcealmentEvents, prevState.lastStats.ConcealmentEvents)
+			dTotalSamplesReceived = calcDeltaInt64(curr.TotalSamplesReceived, prevState.lastStats.TotalSamplesReceived)
+			dTotalAudioEnergy = calcDeltaF64(curr.TotalAudioEnergy, prevState.lastStats.TotalAudioEnergy)
 
 			if report.Timestamp > prevState.lastTS {
 				intervalSecs = float64(report.Timestamp-prevState.lastTS) / 1000.0
@@ -204,16 +208,16 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 		delta.totalSamplesReceived += dTotalSamplesReceived
 		delta.totalAudioEnergy += dTotalAudioEnergy
 
-		if intervalSecs > snapInboundSec && (dPacketsReceived > 0 || dTotalSamplesReceived > 0) {
+		if intervalSecs > snapInboundSec && (dPacketsReceived > 0 || dBytesReceived > 0) {
 			snapInboundSec = intervalSecs
 		}
-		if curr.PacketsReceived > 0 || curr.Jitter > 0 {
+		if dPacketsReceived > 0 {
 			delta.sumJitter += curr.Jitter
 			delta.jitterSamples++
-		}
-		if curr.PacketsReceived > 0 || curr.AudioLevel > 0 {
-			delta.sumAudioLevel += curr.AudioLevel
-			delta.audioLvlSamples++
+			if curr.AudioLevel > 0 {
+				delta.sumAudioLevel += curr.AudioLevel
+				delta.audioLvlSamples++
+			}
 		}
 
 		a.prevStreams[key] = streamState{
@@ -222,6 +226,7 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 		}
 	}
 	delta.inboundActiveSeconds += snapInboundSec
+
 	// 2.luong tinh delta cho Outbound
 	var snapOutboundSec float64
 	for _, curr := range report.OutboundStreams {
@@ -229,6 +234,9 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 			pcID:       report.PCID,
 			streamType: curr.Type,
 			ssrc:       curr.SSRC,
+		}
+		if curr.SSRC == 0 {
+			key.id = curr.ID
 		}
 
 		prevState, exists := a.prevStreams[key]
@@ -240,13 +248,13 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 		)
 		if !exists {
 			dPacketsSent = curr.PacketsSent
-			dBytesSent = curr.PacketsSent
+			dBytesSent = curr.BytesSent
 			if dPacketsSent > 0 {
 				intervalSecs = math.Min(60.0, float64(dPacketsSent)*0.02)
 			}
 		} else {
-			dPacketsSent = intDelta(curr.PacketsSent, prevState.lastStats.PacketsSent)
-			dBytesSent = intDelta(curr.PacketsSent, prevState.lastStats.PacketsSent)
+			dPacketsSent = calcDeltaInt64(curr.PacketsSent, prevState.lastStats.PacketsSent)
+			dBytesSent = calcDeltaInt64(curr.BytesSent, prevState.lastStats.BytesSent)
 			if report.Timestamp > prevState.lastTS {
 				intervalSecs = float64(report.Timestamp-prevState.lastTS) / 1000.0
 			}
@@ -264,22 +272,33 @@ func (a *MinuteAggregator) AddSReport(report model.SnapshotReport) {
 	}
 	delta.outboundActiveSeconds += snapOutboundSec
 
-	//
-	//fmt.Printf("bucketTS: %d xu ly xong: %+v \n", bucketTS, *delta)
-}
+	// 3. luong tinh delta cho media-source (mic audioLevel & totalAudioEnergy)
+	for _, curr := range report.MediaSources {
+		key := streamKey{
+			pcID:       report.PCID,
+			streamType: curr.Type,
+			id:         curr.ID,
+		}
 
-func floatDelta(curr float64, prev float64) float64 {
-	if curr > prev {
-		return curr - prev
-	}
-	return curr
-}
+		prevState, exists := a.prevStreams[key]
+		var dEnergy float64
+		if !exists {
+			dEnergy = curr.TotalAudioEnergy
+		} else {
+			dEnergy = calcDeltaF64(curr.TotalAudioEnergy, prevState.lastStats.TotalAudioEnergy)
+		}
+		delta.totalAudioEnergy += dEnergy
 
-func intDelta(curr int64, prev int64) int64 {
-	if curr > prev {
-		return curr - prev
+		if curr.AudioLevel > 0 {
+			delta.mediaSumAudioLevel += curr.AudioLevel
+			delta.mediaAudioLvlSamples++
+		}
+
+		a.prevStreams[key] = streamState{
+			lastStats: curr,
+			lastTS:    report.Timestamp,
+		}
 	}
-	return curr
 }
 
 func (a *MinuteAggregator) BuildMinuteMetrics() []model.MinuteMetric {
@@ -319,7 +338,7 @@ func pickTopPCID(pcids map[string]*MinuteData) (string, *MinuteData, bool) {
 		topDelta *MinuteData
 	)
 	for pcid, bucket := range pcids {
-		if topPCID != "" || bucket == nil {
+		if bucket == nil {
 			continue
 		}
 		if topDelta == nil {
@@ -327,14 +346,36 @@ func pickTopPCID(pcids map[string]*MinuteData) (string, *MinuteData, bool) {
 			topDelta = bucket
 			continue
 		}
-		if bucket.packetsReceived > topDelta.packetsReceived {
-			topPCID = pcid
-			topDelta = bucket
-		} else if bucket.bytesReceived == topDelta.bytesReceived {
-			if bucket.inboundActiveSeconds > topDelta.inboundActiveSeconds {
+		bucketTotalPkts := bucket.packetsReceived + bucket.packetsSent
+		topTotalPkts := topDelta.packetsReceived + topDelta.packetsSent
+		if bucketTotalPkts != topTotalPkts {
+			if bucketTotalPkts > topTotalPkts {
 				topPCID = pcid
 				topDelta = bucket
 			}
+			continue
+		}
+		bucketTotalBytes := bucket.bytesReceived + bucket.bytesSent
+		topTotalBytes := topDelta.bytesReceived + topDelta.bytesSent
+		if bucketTotalBytes != topTotalBytes {
+			if bucketTotalBytes > topTotalBytes {
+				topPCID = pcid
+				topDelta = bucket
+			}
+			continue
+		}
+		bucketActive := bucket.inboundActiveSeconds + bucket.outboundActiveSeconds
+		topActive := topDelta.inboundActiveSeconds + topDelta.outboundActiveSeconds
+		if bucketActive != topActive {
+			if bucketActive > topActive {
+				topPCID = pcid
+				topDelta = bucket
+			}
+			continue
+		}
+		if pcid < topPCID {
+			topPCID = pcid
+			topDelta = bucket
 		}
 	}
 	if topPCID == "" {

@@ -7,43 +7,67 @@ import (
 )
 
 func buildMetricsFromDelta(pcid string, m MinuteData, ts int64) model.MinuteMetric {
-	packetLossRate := safeDiv(float64(m.packetsLost), float64(m.packetsReceived+m.packetsLost))
+	packetLossRate := safeDiv(float64(m.packetsLost), float64(m.packetsReceived+m.packetsLost)) * 100.0
 	rttAvg := safeDiv(m.sumRTTMs, float64(m.rttSamples))
 	jitterAvgMs := safeDiv(m.sumJitter, float64(m.jitterSamples)) * 1000
 	jitterBufferDelayAvgMs := safeDiv(m.jitterBufferDelay, float64(m.jitterBufferEmittedCount)) * 1000
+
+	inboundAudioLevelAvg := safeDiv(m.sumAudioLevel, float64(m.audioLvlSamples))
+	mediaAudioLevelAvg := safeDiv(m.mediaSumAudioLevel, float64(m.mediaAudioLvlSamples))
+	audioLevelAvg := math.Max(inboundAudioLevelAvg, mediaAudioLevelAvg)
+
+	inboundBitrateKbps := safeDiv(float64(m.bytesReceived)*8.0, m.inboundActiveSeconds*1000.0)
+	outboundBitrateKbps := safeDiv(float64(m.bytesSent)*8.0, m.outboundActiveSeconds*1000.0)
+
+	activeConcealed := m.concealedSamples - m.silentConcealedSamples
+	if activeConcealed < 0 {
+		activeConcealed = 0
+	}
+	activeConcealPct := clamp(safeDiv(float64(activeConcealed), float64(m.totalSamplesReceived))*100.0, 0.0, 100.0)
 
 	lossScore := scorePacketLoss(packetLossRate)
 	rttScore := scoreRTT(rttAvg)
 	jitterScore := scoreJitter(jitterAvgMs)
 	jbScore := scoreJitterBufferDelay(jitterBufferDelayAvgMs, m.packetsReceived)
-	//concealScore := scoreConcealment(m.ActiveConcealmentRatePct)
-	//bitrateScore := scoreBitrate(m.InboundBitrateKbps, m.OutboundBitrateKbps, m.PacketsReceived, m.PacketsSent)
-	//activityScore := scoreAudioActivity(audioLevelAvg, m.TotalAudioEnergy, m.PacketsReceived, m.PacketsSent)
+	concealScore := scoreConcealment(activeConcealPct)
+	bitrateScore := scoreBitrate(inboundBitrateKbps, outboundBitrateKbps, m.packetsReceived, m.packetsSent)
+	activityScore := scoreAudioActivity(audioLevelAvg, m.totalAudioEnergy, m.packetsReceived, m.packetsSent)
 
-	avg := (lossScore + rttScore + jitterScore + jbScore) / 4.0
-	//avg := (lossScore + rttScore + jitterScore + jbScore + concealScore + bitrateScore + activityScore) / 7.0
+	avg := (lossScore + rttScore + jitterScore + jbScore + concealScore + bitrateScore + activityScore) / 7.0
 
 	mos := CalculateMOS(rttAvg, jitterAvgMs, packetLossRate)
 	return model.MinuteMetric{
 		PCID:       pcid,
 		MinuteTime: time.UnixMilli(ts),
 
-		PacketsReceived:     m.packetsReceived,
-		PacketsSent:         m.packetsSent,
-		PacketsLost:         m.packetsLost,
-		PacketLossRate:      packetLossRate,
-		JitterMs:            jitterAvgMs,
-		JitterBufferDelayMs: jitterBufferDelayAvgMs,
-		RTTms:               rttAvg,
+		PacketsReceived:          m.packetsReceived,
+		PacketsSent:              m.packetsSent,
+		PacketsLost:              m.packetsLost,
+		PacketLossRate:           packetLossRate,
+		BytesReceived:            m.bytesReceived,
+		BytesSent:                m.bytesSent,
+		InboundBitrateKbps:       round2(inboundBitrateKbps),
+		OutboundBitrateKbps:      round2(outboundBitrateKbps),
+		JitterMs:                 jitterAvgMs,
+		JitterBufferDelayMs:      jitterBufferDelayAvgMs,
+		JitterBufferEmittedCount: m.jitterBufferEmittedCount,
+		RTTms:                    rttAvg,
+		AudioLevel:               audioLevelAvg,
+		ConcealedSamples:         m.concealedSamples,
+		SilentConcealedSamples:   m.silentConcealedSamples,
+		ConcealmentEvents:        m.concealmentEvents,
+		TotalSamplesReceived:     m.totalSamplesReceived,
+		ActiveConcealmentRatePct: round2(activeConcealPct),
+		TotalAudioEnergy:         m.totalAudioEnergy,
 
-		PacketLossScore: round2(lossScore),
-		//BitrateScore:           round2(bitrateScore),
+		PacketLossScore:        round2(lossScore),
+		BitrateScore:           round2(bitrateScore),
 		JitterScore:            round2(jitterScore),
 		JitterBufferDelayScore: round2(jbScore),
-		//ConcealmentScore:       round2(concealScore),
-		//AudioActivityScore:     round2(activityScore),
-		RTTScore:     round2(rttScore),
-		AverageScore: round2(avg),
+		ConcealmentScore:       round2(concealScore),
+		AudioActivityScore:     round2(activityScore),
+		RTTScore:               round2(rttScore),
+		AverageScore:           round2(avg),
 
 		MOS: mos,
 	}

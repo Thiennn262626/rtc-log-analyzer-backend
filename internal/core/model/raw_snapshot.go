@@ -45,9 +45,10 @@ type RawStats struct {
 	TotalAudioEnergy float64 `json:"totalAudioEnergy"` //nang luong am thanh tich luy theo thoi gian (noi nhieu hay im lang) | "type": "media-source"
 
 	//toc do di tu may gui den may chu va tro lai -> phan anh toc do mang
-	RoundTripTime        float64 `json:"roundTripTime"`
-	TotalRoundTripTime   float64 `json:"totalRoundTripTime"`
-	CurrentRoundTripTime float64 `json:"currentRoundTripTime"` // candidate-pair
+	RoundTripTime             float64 `json:"roundTripTime"`
+	TotalRoundTripTime        float64 `json:"totalRoundTripTime"`
+	RoundTripTimeMeasurements int64   `json:"roundTripTimeMeasurements"`
+	CurrentRoundTripTime      float64 `json:"currentRoundTripTime"` // candidate-pair
 }
 
 //audio_rtt_ms: currentRoundTripTime * 1000

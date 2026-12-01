@@ -5,11 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"webrtc-log-analyzer/internal/core/model"
 )
+
+const maxPendingSnapshotBytes = 4 * 1024 * 1024
 
 type StreamParser struct{}
 
@@ -17,16 +18,27 @@ func NewStreamParser() *StreamParser {
 	return &StreamParser{}
 }
 
-func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) error {
+// ParseStream reads WebRTC stats snapshots from r, aggregates them per minute, and returns scored minute metrics.
+func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.MinuteMetric, error) {
 	reader := bufio.NewReaderSize(r, 256*1024) // 256KB read buffer
 	lineNum := 0
 
 	agg := NewMinuteAggregator()
+	var pending bytes.Buffer
+	pendingStartLine := 0
+
+	processLine := func(raw model.RawLineSnapshot) {
+		if len(raw.Stats) == 0 || raw.PCID == "" {
+			return
+		}
+		report := p.extractAudioReport(raw)
+		agg.AddSReport(report)
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		default:
 		}
 
@@ -34,53 +46,85 @@ func (p *StreamParser) ParseStream(ctx context.Context, r io.Reader) error {
 		if len(line) > 0 {
 			lineNum++
 			line = bytes.TrimSpace(line)
-			if len(line) == 0 {
-				continue
+			if len(line) > 0 {
+				p.handleStreamLine(line, lineNum, &pending, &pendingStartLine, processLine)
 			}
-
-			// Quick filter: check if line contains "stats"
-			if !bytes.Contains(line, []byte(`"stats"`)) {
-				continue
-			}
-
-			var raw model.RawLineSnapshot
-			if jsonErr := json.Unmarshal(line, &raw); jsonErr != nil {
-				// Some client log lines might be malformed or non-standard, log warning and continue streaming
-				log.Printf("[StreamParser] Warning: Skipping malformed line %d: %v\n", lineNum, jsonErr)
-				continue
-			}
-
-			if len(raw.Stats) == 0 {
-				continue
-			}
-
-			if raw.PCID == "" {
-				continue
-			}
-
-			report := p.extractAudioReport(raw)
-
-			agg.AddSReport(report)
-
 		}
 
 		if err != nil {
 			if err == io.EOF {
 				break
 			}
-			return err
+			return nil, err
 		}
 	}
-	result := agg.BuildMinuteMetrics()
-	fmt.Println("\n--- Timeline theo phút ---")
-	for _, m := range result {
-		fmt.Printf("  Phút %2d | Pkts(R:%5d S:%5d L:%3d) | Loss:%5.2f%% | RTT:%6.1fms | Jitter:%5.2fms | JitterBufferDelay:%5.2fms | AudioLevel:%.2f | MOS:%.2f | Score:%5.1f\n",
-			m.MinuteTime.Minute(), m.PacketsReceived, m.PacketsSent, m.PacketsLost,
-			m.PacketLossRate, m.RTTms, m.JitterMs, m.JitterBufferDelayMs,
-			m.AudioLevel, m.MOS, m.AverageScore)
+
+	if pending.Len() > 0 {
+		var raw model.RawLineSnapshot
+		if jsonErr := json.Unmarshal(pending.Bytes(), &raw); jsonErr != nil {
+			log.Printf("[StreamParser] Warning: Skipping incomplete multiline snapshot at line %d: %v\n", pendingStartLine, jsonErr)
+		} else {
+			processLine(raw)
+		}
 	}
 
-	return nil
+	return agg.BuildMinuteMetrics(), nil
+}
+
+func (p *StreamParser) handleStreamLine(
+	line []byte,
+	lineNum int,
+	pending *bytes.Buffer,
+	pendingStartLine *int,
+	onParsed func(model.RawLineSnapshot),
+) {
+	if pending.Len() > 0 {
+		if isTopLevelRecordStart(line) {
+			log.Printf("[StreamParser] Warning: Discarding incomplete snapshot starting at line %d before line %d\n", *pendingStartLine, lineNum)
+			pending.Reset()
+		} else {
+			if pending.Len()+len(line)+1 > maxPendingSnapshotBytes {
+				log.Printf("[StreamParser] Warning: Snapshot starting at line %d exceeded %d bytes; discarding\n", *pendingStartLine, maxPendingSnapshotBytes)
+				pending.Reset()
+				return
+			}
+			pending.WriteByte(' ')
+			pending.Write(line)
+			if bytes.HasSuffix(line, []byte("}")) {
+				var raw model.RawLineSnapshot
+				if jsonErr := json.Unmarshal(pending.Bytes(), &raw); jsonErr == nil {
+					pending.Reset()
+					onParsed(raw)
+				}
+			}
+			return
+		}
+	}
+
+	if !bytes.HasPrefix(line, []byte("{")) {
+		return
+	}
+
+	if bytes.HasSuffix(line, []byte("}")) || bytes.HasSuffix(line, []byte("}]")) {
+		var raw model.RawLineSnapshot
+		if jsonErr := json.Unmarshal(line, &raw); jsonErr == nil {
+			onParsed(raw)
+			return
+		} else if !bytes.Contains(line, []byte(`"pcId"`)) {
+			log.Printf("[StreamParser] Warning: Skipping malformed line %d: %v\n", lineNum, jsonErr)
+			return
+		}
+	}
+
+	// Start buffering a multi-line JSON snapshot (must begin with a JSON object).
+	*pendingStartLine = lineNum
+	pending.Write(line)
+}
+
+func isTopLevelRecordStart(line []byte) bool {
+	return bytes.HasPrefix(line, []byte(`{"pcId"`)) ||
+		bytes.HasPrefix(line, []byte(`{"systemInformation"`)) ||
+		bytes.HasPrefix(line, []byte(`{"ts"`))
 }
 
 func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.SnapshotReport {
@@ -97,10 +141,9 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 	var totalAudioLevel float64
 	var inboundCount int
 
-	// extract gia tri audio gui nhan
+	// extract gia tri audio gui nhan va media-source
 	for _, entry := range raw.Stats {
-		//skip neu khong phai la goi gui/nhan
-		if entry.Type != model.TypeInboundRtp && entry.Type != model.TypeOutboundRtp {
+		if entry.Type != model.TypeInboundRtp && entry.Type != model.TypeOutboundRtp && entry.Type != model.TypeMediaSource {
 			continue
 		}
 
@@ -114,28 +157,7 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 			kind = entry.MediaType
 		}
 
-		stream := model.AudioStreamStats{
-			ID:                       entry.ID,
-			Type:                     entry.Type,
-			Kind:                     kind,
-			SSRC:                     entry.SSRC,
-			Timestamp:                entry.Timestamp,
-			PacketsSent:              entry.PacketsSent,
-			PacketsReceived:          entry.PacketsReceived,
-			PacketsLost:              entry.PacketsLost,
-			BytesSent:                entry.BytesSent,
-			BytesReceived:            entry.BytesReceived,
-			Jitter:                   entry.Jitter,
-			JitterBufferDelay:        entry.JitterBufferDelay,
-			JitterBufferEmittedCount: entry.JitterBufferEmittedCount,
-			ConcealedSamples:         entry.ConcealedSamples,
-			SilentConcealedSamples:   entry.SilentConcealedSamples,
-			ConcealmentEvents:        entry.ConcealmentEvents,
-			AudioLevel:               entry.AudioLevel,
-			TotalSamplesReceived:     entry.TotalSamplesReceived,
-			TotalAudioEnergy:         entry.TotalAudioEnergy,
-			AudioRTTMs:               rttms,
-		}
+		stream := toAudioStreamStats(entry, kind, rttms)
 
 		switch entry.Type {
 		case model.TypeInboundRtp:
@@ -149,7 +171,6 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 			totalJitter += entry.Jitter
 			totalJitterBufferDelay += entry.JitterBufferDelay
 			totalJitterBufferEmittedCount += entry.JitterBufferEmittedCount
-
 			totalAudioLevel += entry.AudioLevel
 
 			inboundCount++
@@ -158,55 +179,87 @@ func (p *StreamParser) extractAudioReport(raw model.RawLineSnapshot) model.Snaps
 
 			report.TotalPacketsSent += entry.PacketsSent
 			report.TotalBytesSent += entry.BytesSent
+		case model.TypeMediaSource:
+			report.MediaSources = append(report.MediaSources, stream)
 		}
-
 	}
 
 	if inboundCount > 0 {
 		report.AvgJitter = (1000 * totalJitter) / float64(inboundCount)
 		report.AvgJitterBufferDelay = totalJitterBufferDelay / float64(inboundCount)
 		report.AvgJitterEmittedCount = float64(totalJitterBufferEmittedCount) / float64(inboundCount)
-
 		report.AvgAudioLevel = totalAudioLevel / float64(inboundCount)
-
-		//log.Printf("[StreamParser] pcid: %s time: %s | Jitter: %fms   |Jitter buffer: %fms   | Packet loss: %d	| Packet Received: %d	| Audio level: %fdB 	| RTTms: %f ms \n",
-		//	report.PCID, time.UnixMilli(report.Timestamp), report.AvgJitter, report.AvgJitterBufferDelay, report.TotalPacketsLost, report.TotalPacketsReceived, report.AvgAudioLevel, report.AudioRTTMs,
-		//)
 	}
 
 	return report
 }
 
+func toAudioStreamStats(entry model.RawStats, kind string, rttms float64) model.AudioStreamStats {
+	return model.AudioStreamStats{
+		ID:                       entry.ID,
+		Type:                     entry.Type,
+		Kind:                     kind,
+		SSRC:                     entry.SSRC,
+		Timestamp:                entry.Timestamp,
+		PacketsSent:              entry.PacketsSent,
+		PacketsReceived:          entry.PacketsReceived,
+		PacketsLost:              entry.PacketsLost,
+		BytesSent:                entry.BytesSent,
+		BytesReceived:            entry.BytesReceived,
+		Jitter:                   entry.Jitter,
+		JitterBufferDelay:        entry.JitterBufferDelay,
+		JitterBufferEmittedCount: entry.JitterBufferEmittedCount,
+		ConcealedSamples:         entry.ConcealedSamples,
+		SilentConcealedSamples:   entry.SilentConcealedSamples,
+		ConcealmentEvents:        entry.ConcealmentEvents,
+		AudioLevel:               entry.AudioLevel,
+		TotalSamplesReceived:     entry.TotalSamplesReceived,
+		TotalAudioEnergy:         entry.TotalAudioEnergy,
+		AudioRTTMs:               rttms,
+	}
+}
+
 func extractRTT(stats []model.RawStats) float64 {
 	var nominatedRTT float64
 	var fallbackRTT float64
+	var remoteInboundRTT float64
 
 	for _, entry := range stats {
-		if entry.Type != "candidate-pair" || entry.CurrentRoundTripTime <= 0 {
-			continue
-		}
+		if entry.Type == model.TypeCandidatePair && entry.CurrentRoundTripTime > 0 {
+			rttMs := entry.CurrentRoundTripTime * 1000
+			isSucceeded := entry.State == model.StateSucceeded
 
-		rttMs := entry.CurrentRoundTripTime * 1000
-		isSucceeded := entry.State == "succeeded"
+			if entry.Nominated && isSucceeded {
+				if nominatedRTT == 0 || rttMs < nominatedRTT {
+					nominatedRTT = rttMs
+				}
+				continue
+			}
 
-		if entry.Nominated && isSucceeded {
-			if nominatedRTT == 0 || rttMs < nominatedRTT {
-				nominatedRTT = rttMs
+			if isSucceeded && (fallbackRTT == 0 || rttMs < fallbackRTT) {
+				fallbackRTT = rttMs
 			}
 			continue
 		}
 
-		if isSucceeded && (fallbackRTT == 0 || rttMs < fallbackRTT) {
-			fallbackRTT = rttMs
+		if entry.Type == "remote-inbound-rtp" && (entry.Kind == model.KindAudio || entry.MediaType == model.KindAudio) {
+			var rttMs float64
+			if entry.RoundTripTime > 0 {
+				rttMs = entry.RoundTripTime * 1000
+			} else if entry.TotalRoundTripTime > 0 && entry.RoundTripTimeMeasurements > 0 {
+				rttMs = (entry.TotalRoundTripTime / float64(entry.RoundTripTimeMeasurements)) * 1000
+			}
+			if rttMs > 0 && (remoteInboundRTT == 0 || rttMs < remoteInboundRTT) {
+				remoteInboundRTT = rttMs
+			}
 		}
 	}
 
 	if nominatedRTT > 0 {
 		return nominatedRTT
 	}
-	return fallbackRTT
-}
-
-func onSnapshot(report model.SnapshotReport) error {
-	return nil
+	if fallbackRTT > 0 {
+		return fallbackRTT
+	}
+	return remoteInboundRTT
 }

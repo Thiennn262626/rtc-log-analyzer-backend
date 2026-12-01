@@ -41,6 +41,7 @@ type SnapshotReport struct {
 	AudioRTTMs      float64            `json:"audio_rtt_ms"`
 	InboundStreams  []AudioStreamStats `json:"inboundStreams"`
 	OutboundStreams []AudioStreamStats `json:"outboundStreams"`
+	MediaSources    []AudioStreamStats `json:"mediaSources"`
 
 	//
 	TotalPacketsSent     int64 `json:"totalPacketsSent"`
