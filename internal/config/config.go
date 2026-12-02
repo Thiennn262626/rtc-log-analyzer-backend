@@ -11,18 +11,18 @@ import (
 type Config struct {
 	Port string
 
-	// S3 config
+	// Cấu hình S3
 	S3Endpoint   string
 	S3AccessKey  string
 	S3SecretKey  string
 	S3UseSSL     bool
 	S3BucketName string
 
-	//mongo
+	// Cấu hình MongoDB
 	MongoURI string
 	MongoDB  string
 
-	//clickhouse
+	// Cấu hình ClickHouse
 	ClickHouseHost     string
 	ClickHousePort     string
 	ClickHouseDatabase string

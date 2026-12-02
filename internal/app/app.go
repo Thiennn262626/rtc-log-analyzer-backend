@@ -38,10 +38,10 @@ func NewApp(cfg *config.Config) (*Application, error) {
 	// 1. Kết nối MongoDB
 	mongoDB, err := database.NewMongoDb(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("connect mongodb failed: %w", err)
+		return nil, fmt.Errorf("kết nối MongoDB thất bại: %w", err)
 	}
 
-	// 2. Kết nối ClickHouse (log cảnh báo nếu chưa sẵn sàng để không chặn các module khác)
+	// 2. Kết nối ClickHouse (chỉ cảnh báo nếu chưa sẵn sàng để không chặn module khác)
 	clDriver, err := database.NewClickHouse(cfg)
 	if err != nil {
 		logger.Log.Warn().Err(err).Msg("⚠️ ClickHouse unavailable; continuing without ClickHouse connection")
@@ -57,21 +57,21 @@ func NewApp(cfg *config.Config) (*Application, error) {
 		S3UseSSL:    cfg.S3UseSSL,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("init s3 client failed: %w", err)
+		return nil, fmt.Errorf("khởi tạo S3 client thất bại: %w", err)
 	}
 
-	// 4. Khởi tạo Fiber engine & ModuleContext
+	// 4. Khởi tạo Fiber engine và ModuleContext
 	engine := routes.NewFiberApp()
 
 	mc := NewModuleContext(cfg, mongoDB, clDriver, s3Client)
 
-	// 5. Khởi tạo các Modules chuẩn theo setup của dự án
+	// 5. Khởi tạo các module của ứng dụng
 	modules := []Module{
 		NewUserModule(mc),
 		NewAnalyzerModule(mc),
 	}
 
-	// 6. Đăng ký toàn bộ Middlewares & Routes qua hàm routes.RegisterRoutes
+	// 6. Đăng ký toàn bộ middleware và routes
 	routes.RegisterRoutes(engine, getModuleRoutes(modules)...)
 
 	return &Application{
@@ -103,7 +103,7 @@ func (app *Application) Run(ctx context.Context) error {
 		defer cancel()
 
 		if err := app.server.ShutdownWithContext(shutdownCtx); err != nil {
-			runErr = fmt.Errorf("server shutdown: %w", err)
+			runErr = fmt.Errorf("lỗi tắt server: %w", err)
 		}
 		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) && runErr == nil {
 			runErr = err

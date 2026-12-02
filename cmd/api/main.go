@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	// Initialize configuration and logger
+	// Khởi tạo cấu hình và logger
 	cfg := config.LoadConfig()
 	logger.InitLogger(logger.LoggerConfig{
 		Level:      zerolog.InfoLevel,
@@ -27,24 +27,24 @@ func main() {
 		IsDev:      utils.GetEnv("APP_ENV", "development"),
 	})
 
-	// Initialize application
+	// Khởi tạo ứng dụng
 	application, err := app.NewApp(&cfg)
 	if err != nil {
 		logger.Log.Fatal().Err(err).Msg("❌ Failed to initialize application")
 	}
 
-	// Context quản lý lifecycle
+	// Context quản lý vòng đời ứng dụng
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	g, ctx := errgroup.WithContext(ctx)
 
-	// HTTP server
+	// Chạy HTTP server
 	g.Go(func() error {
 		return application.Run(ctx)
 	})
 
-	// Wait for shutdown or error
+	// Chờ tín hiệu dừng hoặc lỗi
 	if err := g.Wait(); err != nil {
 		logger.Log.Fatal().Err(err).Msg("❌ Application exited with error")
 	}

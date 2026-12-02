@@ -11,10 +11,9 @@ import (
 const (
 	GroupByTopPCID = "top_pcid"
 	GroupByPCID    = "pcid"
-	GroupByRoom    = "room"
 )
 
-// Pipeline orchestrates streaming WebRTC stats parsing, minute aggregation, and summary generation.
+// Pipeline điều phối luồng đọc log WebRTC theo nhịp gốc và tổng hợp kết quả.
 type Pipeline interface {
 	AnalyzeS3Object(ctx context.Context, s3Client s3.S3Service, bucket, objectKey, groupBy string) (*model.AnalyzeResult, error)
 	AnalyzeReader(ctx context.Context, r io.Reader, source, groupBy string) (*model.AnalyzeResult, error)
@@ -24,17 +23,11 @@ type analysisPipeline struct {
 	parser StreamParser
 }
 
-// NewPipeline creates a Pipeline using the default StreamParser.
+// NewPipeline khởi tạo Pipeline dùng StreamParser mặc định.
 func NewPipeline() Pipeline {
-	return NewPipelineWithParser(NewStreamParser())
-}
-
-// NewPipelineWithParser creates a Pipeline with a custom StreamParser implementation.
-func NewPipelineWithParser(parser StreamParser) Pipeline {
-	if parser == nil {
-		parser = NewStreamParser()
+	return &analysisPipeline{
+		parser: NewStreamParser(),
 	}
-	return &analysisPipeline{parser: parser}
 }
 
 func (p *analysisPipeline) AnalyzeS3Object(
@@ -45,21 +38,21 @@ func (p *analysisPipeline) AnalyzeS3Object(
 	groupBy string,
 ) (*model.AnalyzeResult, error) {
 	if s3Client == nil {
-		return nil, fmt.Errorf("s3 client is not configured")
+		return nil, fmt.Errorf("S3 client chưa được cấu hình")
 	}
 	if bucket == "" {
-		return nil, fmt.Errorf("bucket name is required")
+		return nil, fmt.Errorf("tên bucket không được để trống")
 	}
 	if objectKey == "" {
-		return nil, fmt.Errorf("objectKey is required")
+		return nil, fmt.Errorf("objectKey không được để trống")
 	}
 
 	exists, err := s3Client.CheckBucketExists(ctx, bucket)
 	if err != nil {
-		return nil, fmt.Errorf("check bucket %s: %w", bucket, err)
+		return nil, fmt.Errorf("lỗi kiểm tra bucket %s: %w", bucket, err)
 	}
 	if !exists {
-		return nil, fmt.Errorf("bucket %q does not exist", bucket)
+		return nil, fmt.Errorf("bucket %q không tồn tại", bucket)
 	}
 
 	reader, err := s3Client.GetObjectStream(ctx, bucket, objectKey)
@@ -81,34 +74,27 @@ func (p *analysisPipeline) AnalyzeReader(
 	if groupBy == "" {
 		groupBy = GroupByTopPCID
 	}
-	switch groupBy {
-	case GroupByTopPCID, GroupByPCID, GroupByRoom:
-	default:
-		return nil, fmt.Errorf("unsupported groupBy %q (allowed: %s, %s, %s)", groupBy, GroupByTopPCID, GroupByPCID, GroupByRoom)
+	if groupBy != GroupByTopPCID && groupBy != GroupByPCID {
+		return nil, fmt.Errorf("groupBy %q không hợp lệ (chỉ hỗ trợ: %s, %s)", groupBy, GroupByTopPCID, GroupByPCID)
 	}
 
-	agg, err := p.parser.ParseIntoAggregator(ctx, r)
-	if err != nil {
+	analyzer := NewIntervalAnalyzer()
+	if err := p.parser.ParseIntoAnalyzer(ctx, r, analyzer); err != nil {
 		return nil, err
 	}
 
-	var timeline []model.MinuteMetric
-	var byPCID map[string][]model.MinuteMetric
+	primaryPCID := analyzer.PrimaryPCID()
+	timeline := analyzer.BuildPrimaryTimeline()
 
-	switch groupBy {
-	case GroupByRoom:
-		timeline = agg.BuildRoomMinuteMetrics()
-	case GroupByPCID:
-		byPCID = agg.BuildMinuteMetricsByPCID()
-		timeline = agg.BuildMinuteMetrics()
-	default:
-		timeline = agg.BuildMinuteMetrics()
+	var byPCID map[string][]model.IntervalMetric
+	if groupBy == GroupByPCID {
+		byPCID = analyzer.BuildByPCID()
 	}
 
 	return &model.AnalyzeResult{
 		Source:   source,
 		GroupBy:  groupBy,
-		Summary:  agg.Summarize(timeline),
+		Summary:  analyzer.Summarize(timeline, primaryPCID),
 		Timeline: timeline,
 		ByPCID:   byPCID,
 	}, nil

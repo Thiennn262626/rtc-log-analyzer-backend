@@ -8,7 +8,7 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/requestid"
 )
 
-// APIResponse is the unified JSON envelope for all HTTP responses.
+// APIResponse là cấu trúc JSON thống nhất cho mọi phản hồi HTTP.
 type APIResponse struct {
 	Success bool         `json:"success"`
 	Code    int          `json:"code"`
@@ -18,14 +18,14 @@ type APIResponse struct {
 	Meta    Meta         `json:"meta"`
 }
 
-// ErrorDetail provides structured error information for failed requests.
+// ErrorDetail chứa thông tin lỗi chi tiết khi request thất bại.
 type ErrorDetail struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
 	Details any    `json:"details,omitempty"`
 }
 
-// Meta attaches request tracing metadata to every response.
+// Meta gắn thông tin truy vết cho mỗi phản hồi.
 type Meta struct {
 	RequestID string `json:"requestId,omitempty"`
 	Timestamp string `json:"timestamp"`
@@ -38,7 +38,7 @@ func buildMeta(ctx fiber.Ctx) Meta {
 	}
 }
 
-// JSON writes a success response wrapped in APIResponse.
+// JSON trả về phản hồi thành công dạng APIResponse.
 func JSON(ctx fiber.Ctx, status int, data any, message string) error {
 	if message == "" {
 		message = http.StatusText(status)
@@ -52,7 +52,7 @@ func JSON(ctx fiber.Ctx, status int, data any, message string) error {
 	})
 }
 
-// OK writes a 200 OK enveloped response.
+// OK trả về phản hồi 200 OK.
 func OK(ctx fiber.Ctx, data any, message ...string) error {
 	msg := "OK"
 	if len(message) > 0 && message[0] != "" {
@@ -61,7 +61,7 @@ func OK(ctx fiber.Ctx, data any, message ...string) error {
 	return JSON(ctx, fiber.StatusOK, data, msg)
 }
 
-// Created writes a 201 Created enveloped response.
+// Created trả về phản hồi 201 Created.
 func Created(ctx fiber.Ctx, data any, message ...string) error {
 	msg := "Created"
 	if len(message) > 0 && message[0] != "" {
@@ -70,13 +70,13 @@ func Created(ctx fiber.Ctx, data any, message ...string) error {
 	return JSON(ctx, fiber.StatusCreated, data, msg)
 }
 
-// Fail writes an error response wrapped in APIResponse.
+// Fail trả về phản hồi lỗi dạng APIResponse.
 func Fail(ctx fiber.Ctx, status int, errType, message string, details any) error {
 	if errType == "" {
 		errType = defaultErrorType(status)
 	}
 	if message == "" {
-		message = http.StatusText(status)
+		message = defaultErrorMessage(status)
 	}
 	return ctx.Status(status).JSON(APIResponse{
 		Success: false,

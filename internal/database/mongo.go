@@ -21,7 +21,7 @@ func NewMongoDb(cfg *config.Config) (*MongoDB, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// Tối ưu hóa Connection Pool cho MongoDB để xử lý tải cao, duy trì kết nối sẵn sàng (keep-alive)
+	// Tối ưu connection pool để duy trì kết nối sẵn sàng khi tải cao
 	clientOpts := options.Client().
 		ApplyURI(cfg.MongoURI).
 		SetMaxPoolSize(100).
@@ -31,18 +31,18 @@ func NewMongoDb(cfg *config.Config) (*MongoDB, error) {
 
 	client, err := mongo.Connect(clientOpts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create mongo client: %w", err)
+		return nil, fmt.Errorf("không tạo được MongoDB client: %w", err)
 	}
 
-	// Ping database
+	// Kiểm tra kết nối tới database
 	if err := client.Ping(ctx, nil); err != nil {
-		return nil, fmt.Errorf("failed to ping mongodb: %w", err)
+		return nil, fmt.Errorf("không kết nối được tới MongoDB: %w", err)
 	}
 
 	database := client.Database(cfg.MongoDB)
 	logger.Log.Info().Str("database", cfg.MongoDB).Msg("✅ Connected to MongoDB successfully")
 
-	// Đảm bảo và tạo các chỉ mục hiệu năng (Indexes)
+	// Tạo chỉ mục hiệu năng (nếu cần)
 	//_ = EnsureIndexes(context.Background(), database)
 
 	return &MongoDB{

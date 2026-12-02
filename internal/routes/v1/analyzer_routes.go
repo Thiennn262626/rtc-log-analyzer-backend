@@ -20,7 +20,8 @@ func (r *AnalyzerRoutes) Register(v1 fiber.Router) {
 	analyzerGroup := v1.Group("/analyzer")
 	{
 		analyzerGroup.Get("/logs", r.handler.ListLogs)
-		analyzerGroup.Post("/s3", r.handler.AnalyzeS3)
-		analyzerGroup.Post("/upload", r.handler.AnalyzeUpload)
+		analyzerGroup.Post("/s3", r.handler.AnalyzeWebRTCLogFromS3)
+		analyzerGroup.Get("/history", r.handler.ListHistory)
+		analyzerGroup.Get("/metrics", r.handler.QueryMetrics)
 	}
 }

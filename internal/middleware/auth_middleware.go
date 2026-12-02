@@ -11,21 +11,21 @@ func AuthMiddleware() fiber.Handler {
 	return func(ctx fiber.Ctx) error {
 		authHeader := strings.TrimSpace(ctx.Get("Authorization"))
 		if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
-			return response.Unauthorized("Unauthorized: missing or invalid Bearer token")
+			return response.Unauthorized("Thiếu hoặc sai định dạng Bearer token")
 		}
 
 		tokenString := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 		if tokenString == "" {
-			return response.Unauthorized("Unauthorized: empty token")
+			return response.Unauthorized("Token không được để trống")
 		}
 
-		// TODO: Thay bằng logic verify JWT / token thực tế của bạn
+		// TODO: Thay bằng logic xác thực JWT/token thực tế
 		//claims, err := verifyToken(tokenString)
 		//if err != nil {
-		//	return response.Unauthorized("Unauthorized: invalid or expired token", err)
+		//	return response.Unauthorized("Token không hợp lệ hoặc đã hết hạn", err)
 		//}
 
-		// Lưu thông tin người dùng để các handler phía sau sử dụng qua ctx.Locals("user")
+		// Lưu thông tin user để các handler phía sau đọc qua ctx.Locals("user")
 		//ctx.Locals("user", claims)
 
 		return ctx.Next()

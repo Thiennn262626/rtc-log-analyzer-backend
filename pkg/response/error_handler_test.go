@@ -21,7 +21,7 @@ func TestErrorHandlerMapsErrorsAndSanitizes500(t *testing.T) {
 	app.Use(recover.New())
 
 	app.Get("/app-err", func(ctx fiber.Ctx) error {
-		return NotFound("log file not found").WithDetails(map[string]string{"key": "a.log"})
+		return NotFound("không tìm thấy file log").WithDetails(map[string]string{"key": "a.log"})
 	})
 	app.Get("/timeout", func(ctx fiber.Ctx) error {
 		return context.DeadlineExceeded
@@ -33,7 +33,7 @@ func TestErrorHandlerMapsErrorsAndSanitizes500(t *testing.T) {
 		panic("boom")
 	})
 
-	// 1. AppError with details
+	// 1. AppError kèm details
 	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/app-err", nil))
 	if err != nil || resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404, got err=%v resp=%v", err, resp)
@@ -44,24 +44,24 @@ func TestErrorHandlerMapsErrorsAndSanitizes500(t *testing.T) {
 		t.Fatalf("unexpected 404 body: %+v", out)
 	}
 
-	// 2. DeadlineExceeded -> 504
+	// 2. Hết thời gian xử lý -> 504
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/timeout", nil))
 	if err != nil || resp.StatusCode != http.StatusGatewayTimeout {
 		t.Fatalf("expected 504, got err=%v resp=%v", err, resp)
 	}
 
-	// 3. Unknown error -> 500 without leaking raw internal error string
+	// 3. Lỗi không xác định -> 500 và ẩn chi tiết lỗi nội bộ
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/internal", nil))
 	if err != nil || resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got err=%v resp=%v", err, resp)
 	}
 	out = APIResponse{}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	if out.Error == nil || out.Error.Message != "internal server error" {
+	if out.Error == nil || out.Error.Message != "Lỗi hệ thống" {
 		t.Fatalf("expected sanitized 500 message, got %+v", out.Error)
 	}
 
-	// 4. Panic recovered -> 500 wrapped JSON
+	// 4. Bắt panic -> trả về JSON lỗi 500
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/panic", nil))
 	if err != nil || resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on panic, got err=%v resp=%v", err, resp)

@@ -28,7 +28,7 @@ func NewS3Service(cfg Config) (S3Service, error) {
 	})
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to create minio client: %w", err)
+		return nil, fmt.Errorf("không tạo được MinIO client: %w", err)
 	}
 
 	return &s3Service{client: client}, nil
@@ -38,11 +38,11 @@ func (s *s3Service) GetObjectStream(ctx context.Context, bucket string, objectNa
 	obj, err := s.client.GetObject(ctx, bucket, objectName, minio.GetObjectOptions{})
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to get object %s: %w", objectName, err)
+		return nil, fmt.Errorf("không lấy được object %s: %w", objectName, err)
 	}
 
 	if _, err := obj.Stat(); err != nil {
-		return nil, fmt.Errorf("failed to stat object %s: %w", objectName, err)
+		return nil, fmt.Errorf("không đọc được thông tin object %s: %w", objectName, err)
 	}
 
 	return obj, nil
@@ -57,7 +57,7 @@ func (s *s3Service) ListObjects(ctx context.Context, bucket string, prefix strin
 	var objects []ObjectInfo
 	for obj := range s.client.ListObjects(ctx, bucket, opts) {
 		if obj.Err != nil {
-			return nil, fmt.Errorf("failed to list objects in bucket %s: %w", bucket, obj.Err)
+			return nil, fmt.Errorf("không thể liệt kê object trong bucket %s: %w", bucket, obj.Err)
 		}
 		objects = append(objects, ObjectInfo{
 			Key:          obj.Key,
@@ -70,7 +70,7 @@ func (s *s3Service) ListObjects(ctx context.Context, bucket string, prefix strin
 
 func (s *s3Service) CheckBucketExists(ctx context.Context, bucket string) (bool, error) {
 	if isExists, err := s.client.BucketExists(ctx, bucket); err != nil {
-		return false, fmt.Errorf("failed to check if bucket exists: %w", err)
+		return false, fmt.Errorf("không kiểm tra được bucket: %w", err)
 	} else if !isExists {
 		return false, nil
 	}
@@ -83,7 +83,7 @@ func (s *s3Service) MakeBucket(ctx context.Context, bucket string) error {
 	err := s.client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{})
 
 	if err != nil {
-		return fmt.Errorf("failed to make bucket %s: %w", bucket, err)
+		return fmt.Errorf("không tạo được bucket %s: %w", bucket, err)
 	}
 
 	return nil
