@@ -22,7 +22,7 @@ const (
 
 type AnalyzerService interface {
 	ListLogs(ctx context.Context, bucket, prefix string) (*dto.ListLogsResponse, error)
-	AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Request) (*model.AnalyzeResult, error)
+	AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Request) (*model.SessionSummary, error)
 	ListHistory(ctx context.Context, limit int64) (*dto.HistoryResponse, error)
 	QueryMetrics(ctx context.Context, q repo.IntervalQuery, resolution string) (*dto.MetricsQueryResponse, error)
 }
@@ -30,7 +30,6 @@ type AnalyzerService interface {
 type analyzerService struct {
 	s3Client      s3.S3Service
 	defaultBucket string
-	pipeline      analyzer.Pipeline
 	analysisRepo  repo.AnalysisLogRepo
 	intervalRepo  repo.IntervalMetricRepo
 }
@@ -45,7 +44,6 @@ func NewAnalyzerService(
 	return &analyzerService{
 		s3Client:      s3Client,
 		defaultBucket: defaultBucket,
-		pipeline:      analyzer.NewPipeline(),
 		analysisRepo:  analysisRepo,
 		intervalRepo:  intervalRepo,
 	}
@@ -85,19 +83,13 @@ func (s *analyzerService) ListLogs(ctx context.Context, bucket, prefix string) (
 	}, nil
 }
 
-func (s *analyzerService) AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Request) (*model.AnalyzeResult, error) {
+func (s *analyzerService) AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Request) (*model.SessionSummary, error) {
 	targetBucket := strings.TrimSpace(req.Bucket)
 	if targetBucket == "" {
 		targetBucket = s.defaultBucket
 	}
 	objectKey := strings.TrimSpace(req.ObjectKey)
-	groupBy := strings.TrimSpace(req.GroupBy)
-	if groupBy == "" {
-		groupBy = analyzer.GroupByTopPCID
-	}
-	if groupBy != analyzer.GroupByTopPCID && groupBy != analyzer.GroupByPCID {
-		return nil, fmt.Errorf("groupBy %q không hợp lệ (chỉ hỗ trợ: %s, %s)", groupBy, analyzer.GroupByTopPCID, analyzer.GroupByPCID)
-	}
+
 	if targetBucket == "" {
 		return nil, fmt.Errorf("tên bucket không được để trống")
 	}
@@ -107,7 +99,7 @@ func (s *analyzerService) AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Reques
 
 	sourceKey := fmt.Sprintf("s3://%s/%s", targetBucket, objectKey)
 
-	// Nếu file đã phân tích xong trước đó và không yêu cầu force -> đọc thẳng từ MongoDB + ClickHouse.
+	// Nếu file đã phân tích xong trước đó và không yêu cầu force -> trả thẳng summary đã lưu.
 	var existing *entity.AnalysisLogEntity
 	if s.analysisRepo != nil {
 		var err error
@@ -116,13 +108,13 @@ func (s *analyzerService) AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Reques
 			logger.Log.Warn().Err(err).Str("sourceKey", sourceKey).Msg("⚠️ Không đọc được metadata từ MongoDB, tiếp tục phân tích từ S3")
 		}
 		if !req.Force && existing != nil && existing.Status == entity.AnalysisStatusCompleted && s.intervalRepo != nil {
-			cachedRes, err := s.buildResultFromClickHouse(ctx, sourceKey, groupBy, existing.Summary)
-			if err == nil && (len(cachedRes.Timeline) > 0 || existing.Summary.TotalIntervals == 0) {
-				return cachedRes, nil
-			}
+			return &existing.Summary, nil
 		}
 	}
 
+	if s.intervalRepo == nil {
+		return nil, fmt.Errorf("ClickHouse chưa kết nối")
+	}
 	if s.s3Client == nil {
 		return nil, fmt.Errorf("S3 client chưa được cấu hình")
 	}
@@ -148,19 +140,6 @@ func (s *analyzerService) AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Reques
 			MeetingID: strings.TrimSpace(req.MeetingID),
 			UserID:    strings.TrimSpace(req.UserID),
 		})
-	}
-
-	// Khi chưa có ClickHouse thì chạy phân tích trên RAM như fallback.
-	if s.intervalRepo == nil {
-		res, err := s.pipeline.AnalyzeReader(ctx, reader, sourceKey, groupBy)
-		if err != nil {
-			s.markFailedSafe(sourceKey, err)
-			return nil, err
-		}
-		if s.analysisRepo != nil {
-			_ = s.analysisRepo.MarkCompleted(ctx, sourceKey, res.Summary)
-		}
-		return res, nil
 	}
 
 	// Xóa dữ liệu cũ của sourceKey nếu đã từng tồn tại để tránh trùng nhịp khi phân tích lại.
@@ -211,7 +190,7 @@ func (s *analyzerService) AnalyzeS3(ctx context.Context, req dto.AnalyzeS3Reques
 		}
 	}
 
-	return s.buildResultFromClickHouse(ctx, sourceKey, groupBy, summary)
+	return &summary, nil
 }
 
 func (s *analyzerService) ListHistory(ctx context.Context, limit int64) (*dto.HistoryResponse, error) {
@@ -279,45 +258,6 @@ func (s *analyzerService) QueryMetrics(ctx context.Context, q repo.IntervalQuery
 		Summary:    summary,
 		Timeline:   timeline,
 		ByPCID:     byPCID,
-	}, nil
-}
-
-func (s *analyzerService) buildResultFromClickHouse(
-	ctx context.Context,
-	sourceKey string,
-	groupBy string,
-	summary model.SessionSummary,
-) (*model.AnalyzeResult, error) {
-	q := repo.IntervalQuery{SourceKey: sourceKey}
-	if groupBy == analyzer.GroupByTopPCID && summary.PrimaryPCID != "" {
-		q.PCID = summary.PrimaryPCID
-	}
-
-	intervals, err := s.intervalRepo.QueryIntervals(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-
-	if groupBy == analyzer.GroupByPCID {
-		byPCID := groupIntervalsByPCID(intervals)
-		timeline := byPCID[summary.PrimaryPCID]
-		if len(timeline) == 0 {
-			timeline = intervals
-		}
-		return &model.AnalyzeResult{
-			Source:   sourceKey,
-			GroupBy:  groupBy,
-			Summary:  summary,
-			Timeline: timeline,
-			ByPCID:   byPCID,
-		}, nil
-	}
-
-	return &model.AnalyzeResult{
-		Source:   sourceKey,
-		GroupBy:  groupBy,
-		Summary:  summary,
-		Timeline: intervals,
 	}, nil
 }
 

@@ -40,7 +40,7 @@ func TestErrorHandlerMapsErrorsAndSanitizes500(t *testing.T) {
 	}
 	var out APIResponse
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	if out.Success || out.Error == nil || out.Error.Type != "NOT_FOUND" || out.Error.Details == nil || out.Meta.RequestID == "" {
+	if out.Success || out.Error == nil || out.Error.Type != "NOT_FOUND" || out.Error.Details == nil {
 		t.Fatalf("unexpected 404 body: %+v", out)
 	}
 

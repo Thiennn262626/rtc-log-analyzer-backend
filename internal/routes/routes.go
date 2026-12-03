@@ -5,6 +5,7 @@ import (
 	"webrtc-log-analyzer/web"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/compress"
 	"github.com/gofiber/fiber/v3/middleware/cors"
 	"github.com/gofiber/fiber/v3/middleware/logger"
 	"github.com/gofiber/fiber/v3/middleware/recover"
@@ -31,10 +32,10 @@ func RegisterRoutes(app *fiber.App, routes ...Route) {
 	app.Use(logger.New())
 	app.Use(cors.New())
 
-	app.Get("/", serveDashboard)
-	app.Get("/dashboard", serveDashboard)
+	app.Use(compress.New())
 
 	app.Get("/health", serveHealth)
+	app.Get("/dashboard", serveDashboard)
 
 	v1 := app.Group("/api/v1")
 

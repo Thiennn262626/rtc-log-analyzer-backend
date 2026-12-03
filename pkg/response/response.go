@@ -2,10 +2,8 @@ package response
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/requestid"
 )
 
 // APIResponse là cấu trúc JSON thống nhất cho mọi phản hồi HTTP.
@@ -15,7 +13,6 @@ type APIResponse struct {
 	Message string       `json:"message,omitempty"`
 	Data    any          `json:"data,omitempty"`
 	Error   *ErrorDetail `json:"error,omitempty"`
-	Meta    Meta         `json:"meta"`
 }
 
 // ErrorDetail chứa thông tin lỗi chi tiết khi request thất bại.
@@ -31,13 +28,6 @@ type Meta struct {
 	Timestamp string `json:"timestamp"`
 }
 
-func buildMeta(ctx fiber.Ctx) Meta {
-	return Meta{
-		RequestID: requestid.FromContext(ctx),
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-	}
-}
-
 // JSON trả về phản hồi thành công dạng APIResponse.
 func JSON(ctx fiber.Ctx, status int, data any, message string) error {
 	if message == "" {
@@ -48,7 +38,6 @@ func JSON(ctx fiber.Ctx, status int, data any, message string) error {
 		Code:    status,
 		Message: message,
 		Data:    data,
-		Meta:    buildMeta(ctx),
 	})
 }
 
@@ -86,6 +75,5 @@ func Fail(ctx fiber.Ctx, status int, errType, message string, details any) error
 			Message: message,
 			Details: details,
 		},
-		Meta: buildMeta(ctx),
 	})
 }

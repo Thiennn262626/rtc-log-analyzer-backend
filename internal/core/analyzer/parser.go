@@ -19,12 +19,6 @@ type SnapshotScanner interface {
 	Err() error
 }
 
-// StreamParser đọc tuần tự log WebRTC từ io.Reader và trích xuất chỉ số audio.
-type StreamParser interface {
-	ParseIntoAnalyzer(ctx context.Context, r io.Reader, analyzer IntervalAnalyzer) error
-	ParseStream(ctx context.Context, r io.Reader) ([]model.IntervalMetric, error)
-}
-
 type snapshotScanner struct {
 	reader           *bufio.Reader
 	lineNum          int
@@ -78,7 +72,7 @@ func (s *snapshotScanner) Scan(ctx context.Context) bool {
 			if s.pending.Len() > 0 {
 				var raw model.RawLineSnapshot
 				if jsonErr := json.Unmarshal(s.pending.Bytes(), &raw); jsonErr != nil {
-					log.Printf("[StreamParser] Bỏ qua snapshot nhiều dòng chưa hoàn chỉnh ở dòng %d: %v\n", s.pendingStartLine, jsonErr)
+					log.Printf("[SnapshotScanner] Bỏ qua snapshot nhiều dòng chưa hoàn chỉnh ở dòng %d: %v\n", s.pendingStartLine, jsonErr)
 				} else if len(raw.Stats) > 0 && raw.PCID != "" {
 					s.pending.Reset()
 					s.curr = extractAudioReport(raw)
@@ -101,31 +95,6 @@ func (s *snapshotScanner) Err() error {
 	return s.err
 }
 
-type streamParser struct{}
-
-// NewStreamParser khởi tạo StreamParser mặc định.
-func NewStreamParser() StreamParser {
-	return &streamParser{}
-}
-
-// ParseIntoAnalyzer đọc từng dòng log từ r, trích xuất audio stats và đẩy thẳng vào analyzer.
-func (p *streamParser) ParseIntoAnalyzer(ctx context.Context, r io.Reader, analyzer IntervalAnalyzer) error {
-	scanner := NewSnapshotScanner(r)
-	for scanner.Scan(ctx) {
-		analyzer.AddReport(scanner.Report())
-	}
-	return scanner.Err()
-}
-
-// ParseStream đọc toàn bộ stream và trả về timeline của PCID chính theo độ phân giải gốc của log.
-func (p *streamParser) ParseStream(ctx context.Context, r io.Reader) ([]model.IntervalMetric, error) {
-	analyzer := NewIntervalAnalyzer()
-	if err := p.ParseIntoAnalyzer(ctx, r, analyzer); err != nil {
-		return nil, err
-	}
-	return analyzer.BuildPrimaryTimeline(), nil
-}
-
 func parseStreamLine(
 	line []byte,
 	lineNum int,
@@ -134,11 +103,11 @@ func parseStreamLine(
 ) (model.RawLineSnapshot, bool) {
 	if pending.Len() > 0 {
 		if isTopLevelRecordStart(line) {
-			log.Printf("[StreamParser] Bỏ qua snapshot chưa hoàn chỉnh từ dòng %d trước dòng %d\n", *pendingStartLine, lineNum)
+			log.Printf("[SnapshotScanner] Bỏ qua snapshot chưa hoàn chỉnh từ dòng %d trước dòng %d\n", *pendingStartLine, lineNum)
 			pending.Reset()
 		} else {
 			if pending.Len()+len(line)+1 > maxPendingSnapshotBytes {
-				log.Printf("[StreamParser] Snapshot từ dòng %d vượt quá %d bytes, đã bỏ qua\n", *pendingStartLine, maxPendingSnapshotBytes)
+				log.Printf("[SnapshotScanner] Snapshot từ dòng %d vượt quá %d bytes, đã bỏ qua\n", *pendingStartLine, maxPendingSnapshotBytes)
 				pending.Reset()
 				return model.RawLineSnapshot{}, false
 			}
@@ -164,7 +133,7 @@ func parseStreamLine(
 		if jsonErr := json.Unmarshal(line, &raw); jsonErr == nil {
 			return raw, true
 		} else if !bytes.Contains(line, []byte(`"pcId"`)) {
-			log.Printf("[StreamParser] Bỏ qua dòng lỗi %d: %v\n", lineNum, jsonErr)
+			log.Printf("[SnapshotScanner] Bỏ qua dòng lỗi %d: %v\n", lineNum, jsonErr)
 			return model.RawLineSnapshot{}, false
 		}
 	}

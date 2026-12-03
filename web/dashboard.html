@@ -443,6 +443,7 @@
   <script>
     const state = {
       result: null,
+      defaultBucket: "",
       activePCID: "",
       intervals: [],
       filteredIntervals: [],
@@ -518,6 +519,9 @@
           throw new Error(json.error?.message || "Không tải được danh sách log");
         }
 
+        if (json.data?.bucket) {
+          state.defaultBucket = json.data.bucket;
+        }
         const objects = json.data?.objects || [];
         el.logSelect.innerHTML = "";
         if (objects.length === 0) {
@@ -545,7 +549,7 @@
       try {
         const res = await fetch("/api/v1/analyzer/history?limit=30");
         const json = await res.json();
-        if (!res.ok || !json.success) return;
+        if (!res.ok || !json.success) return [];
 
         const items = (json.data?.items || []).filter((x) => x.status === "completed");
         el.historySelect.innerHTML = `<option value="">-- Chọn file đã phân tích (${items.length}) --</option>`;
@@ -555,12 +559,13 @@
           opt.textContent = `${item.objectKey} (${item.summary?.totalIntervals || 0} nhịp)`;
           el.historySelect.appendChild(opt);
         });
+        return items;
       } catch (_) {
-        // Bỏ qua nếu MongoDB chưa sẵn sàng
+        return [];
       }
     }
 
-    async function queryStoredMetrics(sourceKey, resolution) {
+    async function queryStoredMetrics(sourceKey, resolution, fallbackSummary = null) {
       if (!sourceKey || sourceKey.startsWith("demo://")) return;
       setStatus(`Đang truy vấn ClickHouse (${resolution}) cho "${sourceKey}"...`);
       try {
@@ -573,15 +578,17 @@
         applyResult({
           source: json.data.sourceKey,
           groupBy: "pcid",
-          summary: json.data.summary,
+          summary: json.data.summary || fallbackSummary,
           timeline: json.data.timeline,
           byPcid: json.data.byPcid
         });
         const label = resolution === "minute" ? "gom theo 1 phút" : "nhịp gốc";
+        const summaryInfo = json.data.summary || fallbackSummary;
+        const snapText = summaryInfo?.totalSnapshots ? ` (từ ${summaryInfo.totalSnapshots} snapshot)` : "";
         setStatus(
-          `Đã tải từ ClickHouse (${label}) cho "${json.data.sourceKey}" — ${(state.intervals || []).length} điểm hiển thị.`,
+          `Đã tải từ ClickHouse (${label}) cho "${json.data.sourceKey}" — ${(state.intervals || []).length} điểm hiển thị${snapText}.`,
           false,
-          `Request ID: ${json.meta?.requestId || "-"}`
+          json.meta?.requestId ? `Request ID: ${json.meta.requestId}` : ""
         );
       } catch (err) {
         setStatus(`Lỗi truy vấn ClickHouse: ${err.message}`, true);
@@ -598,13 +605,13 @@
       el.btnAnalyze.disabled = true;
       setStatus(`Đang phân tích file "${objectKey}"...`);
       try {
+        const bucket = el.bucketInput.value.trim();
         const res = await fetch("/api/v1/analyzer/s3", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            bucket: el.bucketInput.value.trim(),
+            bucket: bucket,
             objectKey: objectKey,
-            groupBy: "pcid",
             force: el.chkForce.checked
           })
         });
@@ -613,17 +620,20 @@
           throw new Error(json.error?.message || "Phân tích log thất bại");
         }
 
-        if (el.resolutionSelect.value === "minute" && json.data?.source) {
-          await queryStoredMetrics(json.data.source, "minute");
-        } else {
-          applyResult(json.data);
-          setStatus(
-            `Hoàn tất "${json.data.source}" — ${json.data.summary.totalIntervals} nhịp đo từ ${json.data.summary.totalSnapshots} snapshot.`,
-            false,
-            `Request ID: ${json.meta?.requestId || "-"}`
-          );
+        const summary = json.data;
+        const items = await loadHistoryList();
+        const resolvedBucket = bucket || state.defaultBucket;
+        let sourceKey = resolvedBucket ? `s3://${resolvedBucket}/${objectKey}` : "";
+        if (!sourceKey) {
+          const matched = items.find((item) => item.objectKey === objectKey);
+          if (matched) sourceKey = matched.sourceKey;
         }
-        loadHistoryList();
+        if (!sourceKey) {
+          throw new Error("Phân tích thành công nhưng chưa xác định được sourceKey để tải biểu đồ");
+        }
+
+        el.historySelect.value = sourceKey;
+        await queryStoredMetrics(sourceKey, el.resolutionSelect.value, summary);
       } catch (err) {
         setStatus(`Lỗi phân tích: ${err.message}`, true);
       } finally {
